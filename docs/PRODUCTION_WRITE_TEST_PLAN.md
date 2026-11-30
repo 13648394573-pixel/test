@@ -496,7 +496,7 @@ app-src\backend\.venv\Scripts\python.exe tools\workbench_console.py
 
 - telnet 凭据存 `%LOCALAPPDATA%\TestWorkbench\credentials.json`；`remember` 默认勾选，连接成功即保存；`connect()` 在账号/口令留空时回退到已保存凭据（仅当账号为空或与已保存账号一致）；服务启动 `auto_connect()` 自动重连。`snapshot()` 只下发 `{saved, user}`，**口令从不下发到浏览器 / SSE / 日志**。
 - 页面新增凭据状态徽标、口令框「已记住，留空即可」提示；点「连接设备」或顶部按钮即可免填直连；「清除记住」删除文件并清空输入。
-- 产测常用值存 `form-defaults.json`，内置出厂默认 `useradmin / 123456`、`admin / YnQtcG9u`；页面首次加载自动预填 4 个账号口令框，「记住当前值」保存当前填写，「恢复默认」回内置值，「清空」后自动回填常用值。后端按白名单键 + 正则过滤，拒绝 shell 元字符。
+- 产测常用值存 `form-defaults.json`，内置出厂默认 `useradmin / 123456`、`admin / YnQtcG9u`（默认值可由环境变量覆盖，见 §18）；页面首次加载自动预填 4 个账号口令框，「记住当前值」保存当前填写，「恢复默认」回当前生效默认值，「清空」后自动回填常用值。后端按白名单键 + 正则过滤，拒绝 shell 元字符。
 - `SSID 5G` 改为由 2.4G 值自动带出 `+ "-5G"`（placeholder `例 XPON-1234-5G`）；手动改过 5G 后不再自动覆盖，清空 5G 即恢复自动带出，客户定制直接改即可。
 
 ### 16.5 页面灵动动效与注释自检
@@ -529,4 +529,30 @@ app-src\backend\.venv\Scripts\python.exe tools\workbench_console.py
 - 静态自检：CSS 变量 `var()` 未定义 **0**、花括号平衡、`<html>/<body>/<style>` 闭合平衡、DOM **87 ids / 80 引用 0 缺失**；`workbench_gui_server.py` `ast.parse` OK。
 - 回归：`tools/test_production_form.py + tools/test_production_flow.py` **41 例全过**（`--basetemp` 隔离，未污染真机审计）。
 - 服务实时验证：`127.0.0.1:9045` HTTP 200 / 58257 字节，返回内容已含 `--ink:#111827`、`--muted:#334155`；HTML 由服务**每次请求读盘**，已打开窗口按 **F5 / Ctrl+F5** 即生效，无需重启。
-- 本轮只改样式与窗口尺寸常量，未改业务逻辑、未下发任何产测命令、未写入设备；海思 / MTK 方案与恢复出厂仍待真机验收。改动文件：`tools/workbench_gui.html`、`tools/workbench_gui_server.py`、本文档；**仍未 commit**。
+- 本轮只改样式与窗口尺寸常量，未改业务逻辑、未下发任何产测命令、未写入设备；海思 / MTK 方案与恢复出厂仍待真机验收。改动文件：`tools/workbench_gui.html`、`tools/workbench_gui_server.py`、本文档；已随外层仓库 `1898b65` / 内层仓库 `1bea7c5` 提交。
+
+## 18. 产测默认值改为环境变量优先（2026-11-30 17:45 追加）
+
+### 18.1 契约
+
+- 用户确认：默认口令改为**环境变量读取，保留内置回退**，免填体验不变。
+- 新增 `builtin_form_defaults()` 作为唯一默认值来源，`load_form_defaults()`（启动预填）与 `set_form_defaults({"reset": True})`（页面「恢复默认」）统一调用；API 契约、SSE 快照、前端零改动。
+- 环境变量（进程启动时读取一次）：
+
+  | 字段 | 环境变量 | 未设置时 |
+  | --- | --- | --- |
+  | 普通账号 | `TW_WEB_USER` | `BUILTIN_FORM_DEFAULTS["web_user"]` |
+  | 普通口令 | `TW_WEB_PASSWORD` | `BUILTIN_FORM_DEFAULTS["web_password"]` |
+  | 超级账号 | `TW_ADMIN_USER` | `BUILTIN_FORM_DEFAULTS["admin_user"]` |
+  | 超级口令 | `TW_ADMIN_PASSWORD` | `BUILTIN_FORM_DEFAULTS["admin_password"]` |
+
+- 优先级：**本机 `form-defaults.json`（页面「记住当前值」）> 环境变量 > 内置回退**。曾点过「记住当前值」时，改环境变量不生效，需点「恢复默认」清掉本机文件。
+- 取值仍过 `_FORM_SAFE`（`[A-Za-z0-9._:%@!#*+=/?~-]{1,64}`）：空白、含空格或 shell 元字符的环境变量**忽略并回退内置值**；日志只记变量名，不打印取值。
+- 设置方式（会话级，启动服务前）：`set TW_WEB_USER=... & set TW_WEB_PASSWORD=... & set TW_ADMIN_USER=... & set TW_ADMIN_PASSWORD=...`，再双击 `Workbench.vbs`；或配置为系统/用户环境变量后重新登录。`.vbs` 通过 `WScript.Shell` 启动 Python，会继承环境变量。
+
+### 18.2 验证与边界
+
+- 新增 3 例离线单测（环境变量覆盖且 reset 一致、非法/空白回退、本机记住值优先于环境变量），测试类 `setUp/tearDown` 隔离并恢复 4 个环境变量；`test_production_form.py + test_production_flow.py` **44 passed**，`py_compile` OK。
+- 真实进程冒烟：`TW_WEB_USER=smokeuser` / `TW_WEB_PASSWORD=Smoke!123` 生效，未设置的两项回退内置，4 个 key 完整；服务 `9045` HTTP 200。零设备写入。
+- 已运行的服务仍是旧进程，**环境变量需下次重启服务生效**；本次未重启、未打断当前工作台。
+- 遗留：按用户要求保留内置回退，出厂默认值仍在代码常量与 git 历史中。若要彻底不落库，下一步可把内置回退改为本机配置文件（`%LOCALAPPDATA%\TestWorkbench\builtin-defaults.json`，外层 `.gitignore` 已排除 `form-defaults.json` / `credentials.json` 类本机数据）并清空代码常量。

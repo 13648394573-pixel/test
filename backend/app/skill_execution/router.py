@@ -23,6 +23,7 @@ from app.models.test_execution import RunResult
 from app.skill_execution.coordinator import SkillCoordinator
 from app.skill_execution.repository import SkillExecutionRepository
 from app.skill_execution.service import SkillExecutionService, RuntimeBindingRequiredError
+from app.skills import registry
 from app.skill_execution.schemas import (
     ExecutionCreate, ExecutionRead, InteractionResponse, ExecutionEvidenceRead, ReconcileRequest, CleanupApproval,
 )
@@ -101,7 +102,7 @@ def _execution(service, session_id):
         raise HTTPException(404, 'Skill execution not found') from None
     result = service.repository.session.get(RunResult, execution.run_result_id) if execution.run_result_id else None
     if (execution.mode != 'DEVELOPMENT' or not execution.plugin_snapshot or
-        execution.plugin_snapshot.get('code') != 'ONU_LOCAL_RUNNER' or result is None or
+        execution.plugin_snapshot.get('code') not in registry.plugin_codes() or result is None or
         result.result_source != 'LOCAL_RUNNER' or not result.skill_snapshot):
         raise HTTPException(404, 'Skill execution not found')
     return execution, result

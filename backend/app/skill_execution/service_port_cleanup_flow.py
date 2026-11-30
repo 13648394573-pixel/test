@@ -6,6 +6,7 @@ from app.local_runner.ma5800.service_port_contracts import PortOperation, PortPr
 from app.models.test_execution import RunResult
 from app.skill_execution.service_port_ledger import replay_port_ledger
 from app.skill_execution.service_port_lifecycle import ServicePortLifecycle, cleanup_batch_payload
+from app.skills import registry
 
 
 def cleanup_stage(repository, session_id):
@@ -15,7 +16,7 @@ def cleanup_stage(repository, session_id):
         any(i.status == 'PENDING' and i.interaction_ref == 'END_POLICY' for i in execution.operator_interactions) and
         all(i.interaction_ref == 'END_POLICY' for i in execution.operator_interactions if i.status == 'PENDING'))
     recovery = execution.status == 'RECOVERY_REQUIRED' and result.recovery_status == 'MANUAL_REQUIRED'
-    if (execution.mode != 'DEVELOPMENT' or execution.plugin_snapshot.get('code') != 'ONU_LOCAL_RUNNER'
+    if (execution.mode != 'DEVELOPMENT' or execution.plugin_snapshot.get('code') not in registry.plugin_codes()
         or result.integrity_status != 'DRAFT' or result.run.execution_plan_snapshot.get('version') != 2
         or result.parameter_snapshot.get('end_policy') != 'KEEP' or not (waiting_end or recovery)):
         raise ValueError('Cleanup requires end confirmation or manual recovery')

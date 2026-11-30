@@ -16,7 +16,7 @@ from app.test_execution.repository import TestExecutionRepository
 from app.test_execution.service import TestExecutionService
 from app.local_runner.contracts import ActionContext
 from app.skill_execution.evaluator import evaluate
-from app.skill_catalog.onu_registration_dual_wan import build_service_port_plan
+from app.skills import registry
 
 
 MUTATIONS = frozenset({'delete_ont','register_ont','provision_ipoe','provision_pppoe',
@@ -25,36 +25,13 @@ TERMINAL = frozenset({'COMPLETED','BLOCKED','ERROR','CANCELLED'})
 
 
 def build_plan(parameters):
-    def action(ref, code, step, group=None, method='OLT_RENDER', wan=None):
-        return dict(ref=ref, action=code, step=step, group=group, method=method, wan=wan)
-    def interaction(ref, choices, step):
-        return dict(ref=ref, interaction=choices, step=step)
-    plan = [action('PREFLIGHT','preflight','PREFLIGHT'),
-        action('AUTOFIND','discover_onts','AUTOFIND','E1_OLT_AUTOFIND'),
-        action('SNAPSHOT','snapshot_ont','REGISTER'),
-        action('FREE_ID','find_free_ont_id','REGISTER'),
-        action('DELETE_EXISTING','delete_ont','REGISTER'),
-        action('REGISTER','register_ont','REGISTER'),
-        action('REGISTER_VERIFY','snapshot_ont','REGISTER','E2_REGISTRATION'),
-        action('PROVISION_IPOE','provision_ipoe','IPOE_ADDRESS')]
-    concurrent = parameters.get('execution_mode') == 'CONCURRENT_DUAL_WAN'
-    if concurrent:
-        plan.append(action('PROVISION_PPPOE','provision_pppoe','PPPOE_ADDRESS'))
-    for wan, address_group, ping_group in [('IPOE','E3_IPOE_ADDRESS','E4_IPOE_PING'),
-                                          ('PPPOE','E5_PPPOE_ADDRESS','E6_PPPOE_PING')]:
-        if wan == 'PPPOE' and not concurrent:
-            plan += [action('REMOVE_IPOE_SERVICES','remove_test_services','PPPOE_ADDRESS'),
-                interaction('ISOLATE_IPOE',['IPOE_DISABLED','UNABLE','CANCEL'],'PPPOE_ADDRESS'),
-                action('PROVISION_PPPOE','provision_pppoe','PPPOE_ADDRESS')]
-        if concurrent:
-            plan.append(interaction(f'SWITCH_{wan}',[f'{wan}_ACTIVE','UNABLE','CANCEL'],f'{wan}_PING'))
-        plan += [action(f'{wan}_ADDRESS_OLT','read_wan_info',f'{wan}_ADDRESS',address_group,wan=wan),
-                 action(f'{wan}_ADDRESS_WEB','capture_onu_wan',f'{wan}_ADDRESS',address_group,'ONU_WEB',wan),
-                 action(f'{wan}_PING_ONU','run_onu_ping',f'{wan}_PING',ping_group,'ONU_WEB',wan),
-                 action(f'{wan}_PING_PC','pc_connectivity_probe',f'{wan}_PING',ping_group,'PC_PROBE',wan)]
-    return plan + [interaction('END_POLICY',['RESTORE','KEEP','CANCEL'],'FINISH'),
-                   action('RESTORE','restore_snapshot','FINISH'),
-                   action('RESTORE_VERIFY','snapshot_ont','FINISH')]
+    """兼容转发：V1 双 WAN 编排已迁入 ``app.skills.dual_wan``。"""
+    return registry.get(registry.LEGACY_SKILL_CODE).build_plan(parameters)
+
+
+def build_service_port_plan(parameters, profile):
+    """兼容转发：V2 保留注册编排仍由对应能力包提供。"""
+    return registry.get(registry.LEGACY_SKILL_CODE).build_service_port_plan(parameters, profile)
 
 
 def _clean(value, secrets=()):
@@ -463,7 +440,7 @@ class SkillCoordinator:
         executions = list(db.scalars(select(ExecutionSession).where(
             ExecutionSession.mode == 'DEVELOPMENT',
             ExecutionSession.run_result_id.is_not(None),
-            ExecutionSession.plugin_snapshot['code'].as_string() == 'ONU_LOCAL_RUNNER',
+            ExecutionSession.plugin_snapshot['code'].as_string().in_(registry.plugin_codes()),
             ExecutionSession.status.in_(['CREATED','RUNNING','RESTORING','WAITING_OPERATOR','RECOVERY_REQUIRED']))))
         recovered = 0
         for execution in executions:
@@ -538,7 +515,8 @@ class SkillCoordinator:
             evidence.append(dict(id=item.id,rule_code=item.evidence_rule_code,capture_method=item.capture_method,
                                  category=item.category,redacted=item.redacted,hash_valid=valid))
         blocked |= any(item['hash_valid'] is not True for item in evidence)
-        evaluation = evaluate(facts,rules,result.skill_snapshot['evidence_rules'],evidence,blocked=blocked)
+        package = registry.try_get(result.skill_snapshot['skill_code'], registry.default_package())
+        evaluation = package.evaluate_result(facts,rules,result.skill_snapshot['evidence_rules'],evidence,blocked=blocked)
         seal_result_derived_snapshots(result,observations=facts,matched_rule_codes=list(evaluation.matched_rule_codes),
             standard_evaluations=list(evaluation.evaluations),evidence_validation={
                 'complete':evaluation.evidence_complete,'missing':list(evaluation.missing_evidence)})

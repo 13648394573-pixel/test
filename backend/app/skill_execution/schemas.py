@@ -121,7 +121,7 @@ class ExecutionRead(BaseModel):
     run_result_id: str
     skill_code: str
     skill_version: str
-    wan_mode: Literal['SEQUENTIAL_ISOLATED', 'CONCURRENT_DUAL_WAN']
+    wan_mode: Literal['SEQUENTIAL_ISOLATED', 'CONCURRENT_DUAL_WAN', 'REGISTRATION_ONLY']
     status: str
     mode: Literal['DEVELOPMENT']
     integrity_status: Literal['DRAFT', 'LOCKED']

@@ -3,6 +3,23 @@ from typing import Any
 from pydantic import BaseModel
 
 
+class SkillPackageRead(BaseModel):
+    skill_code: str
+    slug: str
+    name: str
+    version: str
+    status: str
+    category: str
+    definition_hash: str
+    automation_mode: str
+    human_approval_gate: bool
+    plugin_code: str
+    steps: tuple[str, ...]
+    evidence_codes: tuple[str, ...]
+    mutation_actions: tuple[str, ...]
+    summary: str
+
+
 class CatalogInstallRead(BaseModel):
     skill_id: str
     created: bool

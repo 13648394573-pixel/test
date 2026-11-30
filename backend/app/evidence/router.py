@@ -19,6 +19,7 @@ from app.evidence.schemas import EvidenceRead
 from app.evidence.service import EvidenceService
 from app.evidence.storage import EvidenceStorage
 from app.models.execution_session import ExecutionSession
+from app.skills import registry
 
 
 router = APIRouter(tags=["evidence"])
@@ -140,7 +141,7 @@ def download_evidence(
     execution = (service.repository.session.get(ExecutionSession, evidence.execution_session_id)
         if evidence is not None and evidence.execution_session_id else None)
     if (execution is not None and execution.mode == 'DEVELOPMENT' and
-        (execution.plugin_snapshot or {}).get('code') == 'ONU_LOCAL_RUNNER'):
+        (execution.plugin_snapshot or {}).get('code') in registry.plugin_codes()):
         return RedirectResponse(request.app.state.settings.api_prefix + '/skill-executions/' +
             execution.id + '/evidence/' + evidence.id + '/download',
             status_code=307, headers={'Cache-Control': 'no-store'})

@@ -1,7 +1,6 @@
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
-import re
 from typing import Any
 from sqlalchemy import select
 from app.models.device import Device
@@ -9,8 +8,8 @@ from app.models.environment import EnvironmentProfile, RunEnvironmentSnapshot
 from app.models.execution_session import ExecutionSession
 from app.models.test_execution import TestProject, TestRun, RunResult
 from app.models.test_intelligence import TestSkill
-from app.skill_catalog.onu_registration_dual_wan import CATALOG
-from app.skill_catalog.service import SkillCatalogService, catalog_definition_hash
+from app.skills import registry
+from app.skill_catalog.service import SkillCatalogService
 from app.skill_catalog.repository import SkillCatalogRepository
 from app.test_execution.run_numbers import next_run_no
 from app.test_execution.snapshots import build_device_snapshot, build_case_snapshot
@@ -62,19 +61,26 @@ class SkillExecutionService:
                     ExecutionSession.status.not_in(['COMPLETED','BLOCKED','ERROR','CANCELLED']))))
             if active:
                 raise ValueError('Device already has an active execution')
-            if skill is None or skill.skill_code != CATALOG.skill_code or skill.version != CATALOG.version or skill.status != 'DRAFT':
+            if skill is None or skill.status != 'DRAFT':
+                raise ValueError('Only the exact development ONU catalog is supported')
+            try:
+                package = registry.get(skill.skill_code)
+            except registry.UnknownSkillPackageError as error:
+                raise ValueError('Only the exact development ONU catalog is supported') from error
+            definition = package.definition
+            if skill.version != definition.version:
                 raise ValueError('Only the exact development ONU catalog is supported')
             catalog = SkillCatalogService(SkillCatalogRepository(db)).get(skill.id)
-            if catalog['definition_hash'] != catalog_definition_hash():
+            if catalog['definition_hash'] != package.definition_hash():
                 raise ValueError('Catalog definition conflict')
             if catalog['runner_statuses'] != ['DEVELOPMENT']:
                 raise ValueError('Development runner binding required')
-            parameters = {p.key: deepcopy(p.default) for p in CATALOG.parameters if p.default is not None}
+            parameters = {p.key: deepcopy(p.default) for p in definition.parameters if p.default is not None}
             parameters.update({p.param_key: p.param_value for p in environment.parameters})
             parameters.update(deepcopy(command.parameters))
-            self._validate_parameters(parameters, device)
+            self._validate_parameters(parameters, device, package)
             runtime_binding = self.binding_resolver(parameters) if self.binding_resolver else None
-            profile = SkillCatalogRepository(db).get_profile(CATALOG.standard_profile_code)
+            profile = SkillCatalogRepository(db).get_profile(definition.standard_profile_code)
             if profile is None or profile.status != 'DRAFT' or not skill.case_bindings:
                 raise ValueError('Development standard and case binding required')
             rules = [{'code': binding.requirement.requirement_code, 'fact_key': binding.fact_key,
@@ -84,12 +90,10 @@ class SkillExecutionService:
                 'standard_version': binding.requirement.standard.version}
                 for binding in skill.standard_bindings]
             evidence_rules = [{'rule_code': item.rule_code, 'min_count': item.min_count,
-                'capture_methods': list(next(e.capture_methods for e in CATALOG.evidence if e.code == item.rule_code))}
+                'capture_methods': list(next(e.capture_methods for e in definition.evidence if e.code == item.rule_code))}
                 for item in skill.evidence_rules]
-            from app.skill_execution.coordinator import build_plan, build_service_port_plan
             frozen_profile = runtime_binding.service_port_profile if runtime_binding is not None else None
-            plan_snapshot = (build_service_port_plan(parameters, frozen_profile) if frozen_profile is not None
-                             else {'version': 1, 'steps': build_plan(parameters)})
+            plan_snapshot = package.plan_snapshot(parameters, frozen_profile)
             run = TestRun(run_no=next_run_no(db), project_id=project.id, device_source_id=device.id,
                 device_snapshot=build_device_snapshot(device), source='LOCAL_RUNNER',
                 execution_status='CREATED', execution_plan_snapshot=plan_snapshot,
@@ -104,7 +108,7 @@ class SkillExecutionService:
                 profile_snapshot=build_environment_snapshot(environment, datetime.now(UTC)))
             db.add(run)
             db.flush()
-            plugin_snapshot = {'code': 'ONU_LOCAL_RUNNER', 'version': CATALOG.version}
+            plugin_snapshot = {'code': package.meta.plugin_code, 'version': definition.version}
             if runtime_binding is not None:
                 plugin_snapshot['runtime_binding'] = runtime_binding.model_dump(mode='json')
             execution = ExecutionSession(test_run_id=run.id, run_result_id=result.id,
@@ -119,45 +123,10 @@ class SkillExecutionService:
             db.rollback()
             raise
 
-    def _validate_parameters(self, parameters, device):
-        extra = {'ipoe_ip_index', 'pppoe_ip_index', 'olt_vendor'}
-        allowed = {p.key for p in CATALOG.parameters} | extra
-        if set(parameters) - allowed:
-            raise ValueError('Unknown or unsafe execution parameter')
-        for definition in CATALOG.parameters:
-            value = parameters.get(definition.key)
-            if definition.required and (value is None or value == ''):
-                raise ValueError('Required execution parameter missing')
-            if definition.data_type == 'INTEGER':
-                if isinstance(value, str) and value.isascii() and value.isdigit():
-                    value = parameters[definition.key] = int(value)
-                if isinstance(value, bool) or not isinstance(value, int):
-                    raise ValueError('Integer parameter required')
-                if value < definition.constraints.get('minimum', 0) or value > definition.constraints.get('maximum', 4095):
-                    raise ValueError('Integer parameter out of range')
-            elif definition.data_type == 'ENUM' and value not in definition.constraints['choices']:
-                raise ValueError('Unsupported enum value')
-            elif definition.data_type == 'STRING' and not isinstance(value, str):
-                raise ValueError('String parameter required')
-            if definition.sensitive:
-                if not re.fullmatch(r'[A-Za-z0-9._:-]{1,200}', value):
-                    raise ValueError('Credential reference required, never plaintext')
-                if not self.credential_available(value):
-                    raise ValueError('Credential reference unavailable')
-        if parameters.get('olt_vendor', 'Huawei MA5800-X7') != 'Huawei MA5800-X7':
-            raise ValueError('Unsupported OLT vendor')
-        if parameters['evaluation_policy'] != 'STRICT_PER_WAN':
-            raise ValueError('Simplified policy has no approved customer standard')
-        if parameters['onu_serial_number'].upper() != device.serial_number.upper():
-            raise ValueError('Device and execution serial do not match')
-        from app.local_runner.ma5800.actions import _validated_target, _wan_indexes
-        _validated_target(parameters)
-        try:
-            _wan_indexes(parameters)
-        except Exception as error:
-            raise ValueError('Invalid WAN indexes') from error
-        if not re.fullmatch(r'[A-Za-z0-9.-]{1,253}', parameters['ping_target']):
-            raise ValueError('Invalid Ping target')
+    def _validate_parameters(self, parameters, device, package=None):
+        """兼容入口：通用校验与包特有约束由 SkillPackage 自己承担。"""
+        target = package or registry.default_package()
+        target.validate_parameters(parameters, device, self.credential_available)
 
     def advance(self, session_id):
         if self.coordinator is None:

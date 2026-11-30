@@ -1,0 +1,46 @@
+ont add 10 48 sn-auth 58504F4EDD91BDB6 omci ont-li [1Dneprofile-id 10 ont-srvprofile-id 10 
+{ <cr>|desc<K>|ont-type<K> }: 
+
+  Command:
+          ont add 10 48 sn-auth 58504F4EDD91BDB6 omci ont-lineprofile-id 10 
+ont-srvprofile-id 10
+  Number of ONTs that can be added: 1, success: 1
+  PortID :10, ONTID :48
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#
+
+MA5800-X7(config-if-gpon-0/2)#

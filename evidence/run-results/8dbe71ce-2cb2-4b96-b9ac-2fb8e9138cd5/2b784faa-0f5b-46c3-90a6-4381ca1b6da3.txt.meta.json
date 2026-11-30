@@ -1,0 +1,20 @@
+{
+  "source_file": "2b784faa-0f5b-46c3-90a6-4381ca1b6da3.txt",
+  "source_sha256": "b55a4d58a0fa8ad0c92be64d6ecb62856d8f90c8a684aa5a222116a9d7a36a49",
+  "parser_version": 1,
+  "parsed": {
+    "type": "pon_status",
+    "temperature_c": 40.328125,
+    "voltage_v": 3.3072,
+    "tx_power_dbm": 2.488809,
+    "rx_power_dbm": -6.619421,
+    "bias_current_ma": 13.5,
+    "onu_state": "O5",
+    "onu_id": "48",
+    "loid_status": "LOID Error"
+  },
+  "checks": {
+    "onu_o5": true,
+    "rx_power_above_-27dBm": true
+  }
+}

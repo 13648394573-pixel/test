@@ -1,0 +1,44 @@
+display ont autofind all 
+{ <cr>||<K> }: 
+
+  Command:
+          display ont autofind all
+  Failure: The automatically found ONTs do not exist
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#
+
+MA5800-X7#

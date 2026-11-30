@@ -1,0 +1,493 @@
+"""产测表单全链路离线回归：假会话，不连真机、不写任何设备。
+
+覆盖：表单 -> 计划 -> 按钮审核 -> 基线 -> 逐条写入 -> 逐键回读 -> 回滚；
+新增：型号 3 键、账号口令脱敏、恢复出厂按钮审核、终端原生只读命令。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import queue
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(_HERE))
+sys.path.insert(0, str(_HERE.parent / "app-src" / "backend"))
+
+import workbench_console as _console  # noqa: E402
+import workbench_gui_server as _gui  # noqa: E402
+from production_form import functional_commands  # noqa: E402
+from workbench_gui_server import Workbench  # noqa: E402
+
+# 离线回归不能污染真机审计证据。audit()/evidence_lines() 定义在 workbench_console
+# 里、被 GUI server 直接 import，因此必须改它模块级的 _ARTIFACTS（只改 GUI 侧无效）。
+_isolated = Path(tempfile.gettempdir()) / "tw-test-audit-isolated"
+_console._ARTIFACTS = _isolated
+_gui._ARTIFACTS = _isolated
+
+FORM = {
+    "profile": "REALTEK",
+    "sn": "XPONDD91C1E6",
+    "mac": "60:D2:DD:91:C1:E6",
+    "ssid": "XPON-1234",
+    "ssid_5g": "CUST-5G-8899",
+    "vendor_id": "HWTC",
+    "customer_code": "C11470-03",
+    "model": "UN-G728AX",
+}
+CREDS = {
+    "web_user": "useradmin", "web_password": "P@ssw0rd!",
+    "admin_user": "superadmin", "admin_password": "Sup3r#Pass",
+}
+BASE = {
+    "HW_SERIAL_NO": "OLD000000001",
+    "HW_CWMP_MANUFACTURER": "OLDP",
+    "ELAN_MAC_ADDR": "001122334455",
+    "GPON_SN": "OLD000000001",
+    "PON_VENDOR_ID": "OLDP",
+    "DEFAULT_WLAN_SSID": "OLD-SSID",
+    "DEFAULT_WLAN_SSID_5G": "OLD-SSID-5G",
+    "CONFIG_NAME": "factory",
+    "HW_HWVER": "V1.0",
+    "HW_CWMP_PRODUCTCLASS": "OLD-MODEL",
+    "GPON_ONU_MODEL": "OLD-MODEL",
+    "EPON_EXTONU_MODEL": "OLD-MODEL",
+    "NORMAL_NAME": "olduser", "NORMAL_PASSWORD": "OldPass1",
+    "SUPER_NAME": "oldsuper", "SUPER_PASSWORD": "OldSuper1",
+}
+
+
+class FakeSession:
+    """模拟瑞昱 flash get/set；记录所有下发命令。"""
+
+    def __init__(self, values: dict[str, str]) -> None:
+        self.values = dict(values)
+        self.writes: list[str] = []
+        self.closed = False
+
+    def _reply(self, command: str) -> str:
+        parts = command.split()
+        if len(parts) >= 3 and parts[0] == "flash" and parts[1] in ("get", "get_def"):
+            key = parts[2]
+            return f"{key}={self.values.get(key, '')}\n"
+        if command.strip() == "id":
+            return "uid=0(root) gid=0(root)\n"
+        return "\n"
+
+    def console_run(self, command: str, seconds: float = 0.9) -> str:
+        return self._reply(command)
+
+    def console_readback(self, command: str, seconds: float = 0.9) -> str:
+        return self._reply(command)
+
+    def console_write(self, command: str, seconds: float = 1.0) -> str:
+        self.writes.append(command)
+        parts = command.split()
+        if len(parts) >= 4 and parts[0] == "flash" and parts[1] == "set":
+            self.values[parts[2]] = parts[3].strip('"')
+        return ""
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def make_app() -> Workbench:
+    args = argparse.Namespace(
+        host="192.168.1.1", device_port=23, port=0, profile="REALTEK",
+        no_su=False, no_browser=True, enable_write=False, ack_danger=False,
+    )
+    app = Workbench(args)
+    threading.Thread(target=app.worker_loop, daemon=True).start()
+    return app
+
+
+def wait(predicate, timeout: float = 4.0):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.05)
+    return None
+
+
+class ProductionFlowTests(unittest.TestCase):
+    def setUp(self):
+        self.app = make_app()
+        self.fake = FakeSession(BASE)
+        self.app.session = self.fake
+
+    def _write(self, form):
+        self.app.prepare_production(form)
+        pending = self.app.snapshot()["pending"]
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending["kind"], "production")
+        self.assertEqual(self.fake.writes, [], "审核前不得有任何设备写入")
+        self.assertTrue(self.app.approve(pending["hash"]))
+        result = wait(lambda: self.app.snapshot()["production"]["result"])
+        self.assertIsNotNone(result)
+        return pending, result
+
+    def test_full_write_and_rollback(self):
+        app, fake = self.app, self.fake
+        pending, result = self._write(FORM)
+        self.assertEqual(len(pending["commands"]), 11)
+        self.assertEqual(result["verdict"], "PASS", result)
+        self.assertEqual(result["passed"], 11)
+        self.assertEqual(len(fake.writes), 11)
+        self.assertEqual(fake.values["HW_SERIAL_NO"], "XPONDD91C1E6")
+        self.assertEqual(fake.values["ELAN_MAC_ADDR"], "60D2DD91C1E6")
+        self.assertEqual(fake.values["DEFAULT_WLAN_SSID"], "XPON-1234")
+        self.assertEqual(fake.values["DEFAULT_WLAN_SSID_5G"], "CUST-5G-8899")
+        self.assertEqual(fake.values["HW_CWMP_MANUFACTURER"], "HWTC")
+        self.assertEqual(fake.values["CONFIG_NAME"], "C11470-03")
+        for key in ("HW_CWMP_PRODUCTCLASS", "GPON_ONU_MODEL", "EPON_EXTONU_MODEL"):
+            self.assertEqual(fake.values[key], "UN-G728AX")
+        joined = "\n".join(fake.writes)
+        for forbidden in ("default cs", "reboot", "WPAKEY", "PASSWORD"):
+            self.assertNotIn(forbidden, joined)
+
+        app.prepare_production_rollback()
+        rollback = app.snapshot()["pending"]
+        self.assertEqual(rollback["kind"], "rollback")
+        self.assertEqual(len(rollback["commands"]), 11)
+        self.assertTrue(app.approve(rollback["hash"]))
+
+        back = wait(lambda: (app.snapshot()["production"]["result"] or {}).get("verdict") == "ROLLED_BACK")
+        self.assertIsNotNone(back)
+        self.assertEqual(fake.values, BASE, "回滚后应逐键恢复基线")
+        self.assertFalse(app.snapshot()["production"]["rollback_available"])
+        self.assertEqual(len(fake.writes), 22)
+
+    def test_credentials_write_stays_masked_everywhere(self):
+        app, fake = self.app, self.fake
+        pending, result = self._write({**FORM, **CREDS})
+        self.assertEqual(len(pending["commands"]), 15)
+        self.assertEqual(result["verdict"], "PASS", result)
+        # 设备确实收到明文，但审核弹窗 / 状态快照 / 结果表一律脱敏
+        self.assertIn("flash set NORMAL_PASSWORD P@ssw0rd!", fake.writes)
+        self.assertIn("flash set SUPER_PASSWORD Sup3r#Pass", fake.writes)
+        for blob in (json.dumps(pending["commands"], ensure_ascii=False),
+                     json.dumps(result["rows"], ensure_ascii=False)):
+            for secret in ("P@ssw0rd!", "Sup3r#Pass"):
+                self.assertNotIn(secret, blob)
+            self.assertIn("<REDACTED>", blob)
+        # 回滚审核也不能泄露基线里的旧口令
+        app.prepare_production_rollback()
+        rb = app.snapshot()["pending"]
+        self.assertNotIn("P@ssw0rd!", json.dumps(rb["commands"], ensure_ascii=False))
+
+    def test_no_device_is_blocked(self):
+        self.app.session = None
+        self.app.prepare_production(FORM)
+        pending = self.app.snapshot()["pending"]
+        self.assertTrue(self.app.approve(pending["hash"]))
+        result = wait(lambda: self.app.snapshot()["production"]["result"])
+        self.assertEqual(result["verdict"], "BLOCKED")
+
+    def test_invalid_form_creates_no_pending(self):
+        self.app.prepare_production({**FORM, "mac": "BAD"})
+        self.assertIsNone(self.app.snapshot()["pending"])
+        self.assertIsNone(self.app.snapshot()["production"]["plan"])
+
+    def test_cancel_keeps_device_untouched(self):
+        self.app.prepare_production(FORM)
+        self.app.cancel()
+        self.assertIsNone(self.app.snapshot()["pending"])
+        self.assertEqual(self.fake.writes, [])
+        self.assertEqual(self.fake.values, BASE)
+
+    # -- 恢复出厂按钮 -----------------------------------------------------
+    def test_factory_reset_available_without_completed_write(self):
+        """恢复出厂随时可按：没有产测计划也能按当前方案生成审核。"""
+        self.app.prepare_factory_reset({"reboot": True, "profile": "MTK"})
+        pending = self.app.snapshot()["pending"]
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending["kind"], "factory_reset")
+        self.assertIn("MTK", pending["preview"]["方案"])
+        self.assertEqual(self.fake.writes, [], "审核前零下发")
+        self.assertTrue(self.app.snapshot()["production"]["factory_reset_available"])
+        self.app.cancel()
+
+    def test_factory_reset_without_session_stops_cleanly(self):
+        """未连接时按钮仍可审核，但批准后会中止，不会误报成功。"""
+        self.app.session = None
+        self.app.prepare_factory_reset({"reboot": True})
+        pending = self.app.snapshot()["pending"]
+        self.assertIsNotNone(pending)
+        self.assertIn("未连接", pending["preview"]["设备连接"])
+        self.assertTrue(self.app.approve(pending["hash"]))
+        time.sleep(0.2)
+        self.assertEqual(self.fake.writes, [], "未连接时不得下发任何命令")
+        self.assertEqual(self.app.factory_reset_note, "")
+
+    # -- 功能测试框（三套方案 × 四项） ------------------------------------
+    def test_functional_catalog_covers_three_profiles_four_boxes(self):
+        catalog = self.app.snapshot()["functional"]["catalog"]
+        self.assertEqual(set(catalog), {"REALTEK", "HISILICON", "MTK"})
+        for code, info in catalog.items():
+            self.assertEqual([t["key"] for t in info["tests"]],
+                             ["VOICE", "BUTTON", "LED", "USB"], code)
+            for test in info["tests"]:
+                self.assertTrue(test["start"], (code, test["key"]))
+                self.assertTrue(test["source"], (code, test["key"]))
+        self.assertEqual(functional_commands("REALTEK", "VOICE", "start"),
+                         ("mpring 0 1",))
+        self.assertEqual(functional_commands("REALTEK", "VOICE", "stop"),
+                         ("mpring 0 0",))
+        self.assertEqual(functional_commands("MTK", "VOICE", "stop"),
+                         ("/usr/script/voip_ring.sh stop",))
+
+    def test_functional_run_requires_approval_and_only_uses_profile_commands(self):
+        app, fake = self.app, self.fake
+        app.prepare_functional("REALTEK", "VOICE", "start")
+        pending = app.snapshot()["pending"]
+        self.assertEqual(pending["kind"], "functional")
+        self.assertEqual([c["command"] for c in pending["commands"]], ["mpring 0 1"])
+        self.assertEqual(fake.writes, [], "审核前零下发")
+        self.assertTrue(app.approve(pending["hash"]))
+        self.assertIsNotNone(wait(lambda: "mpring 0 1" in fake.writes))
+        self.assertIn("REALTEK:VOICE", app.snapshot()["functional"]["last"])
+        app.prepare_functional("REALTEK", "VOICE", "stop")
+        stop = app.snapshot()["pending"]
+        self.assertEqual([c["command"] for c in stop["commands"]], ["mpring 0 0"])
+        self.assertTrue(app.approve(stop["hash"]))
+        self.assertIsNotNone(wait(lambda: "mpring 0 0" in fake.writes))
+        self.assertIn("mpring 0 0", fake.writes)
+
+    def test_functional_rejects_unknown_and_records_operator_verdict(self):
+        app = self.app
+        app.prepare_functional("REALTEK", "NOPE", "start")
+        self.assertIsNone(app.snapshot()["pending"])
+        app.prepare_functional("REALTEK", "VOICE", "hack")
+        self.assertIsNone(app.snapshot()["pending"])
+        app.set_functional_verdict("REALTEK", "LED", "PASS")
+        verdict = app.snapshot()["functional"]["verdicts"]["REALTEK:LED"]
+        self.assertEqual(verdict["verdict"], "PASS")
+        self.assertEqual(verdict["by"], "OPERATOR")
+        app.set_functional_verdict("REALTEK", "LED", "")
+        self.assertNotIn("REALTEK:LED", app.snapshot()["functional"]["verdicts"])
+
+    def test_usb_machine_verdict(self):
+        original = self.fake.console_write
+
+        def reply(command, seconds=1.0):
+            original(command, seconds)
+            return "/tmp/mnt/usb1_1" if "usb" in command else ""
+
+        self.fake.console_write = reply
+        self.app.prepare_functional("MTK", "USB", "start")
+        pending = self.app.snapshot()["pending"]
+        self.assertTrue(self.app.approve(pending["hash"]))
+        found = wait(lambda: self.app.snapshot()["functional"]["verdicts"].get("MTK:USB"))
+        self.assertIsNotNone(found)
+        self.assertEqual(found["verdict"], "PASS")
+        self.assertEqual(found["by"], "MACHINE")
+
+    # -- 原始回显通道（开关可控） ------------------------------------------
+    def test_terminal_reveal_switch_controls_plaintext(self):
+        mailbox: queue.Queue = queue.Queue()
+        self.app.subscribers.append(mailbox)
+
+        def raw_read(command, seconds=0.9):
+            return "SUPER_PASSWORD=PlainTextValue"
+
+        self.fake.console_reveal = raw_read
+        self.app.run_command("flash get SUPER_PASSWORD", "rid-reveal", True)
+        logs = [e["text"] for e in (
+            [mailbox.get_nowait() for _ in range(mailbox.qsize())])
+            if e.get("type") == "log"]
+        self.assertTrue(any("PlainTextValue" in text for text in logs), logs)
+
+        mailbox2: queue.Queue = queue.Queue()
+        self.app.subscribers.append(mailbox2)
+        self.app.run_command("flash get SUPER_PASSWORD", "rid-masked", False)
+        masked = [e["text"] for e in (
+            [mailbox2.get_nowait() for _ in range(mailbox2.qsize())])
+            if e.get("type") == "log"]
+        self.assertTrue(any("<REDACTED>" in text for text in masked), masked)
+        self.assertFalse(any("PlainTextValue" in text for text in masked), masked)
+
+    # -- 提速：状态采集合并 flash get 多键 --------------------------------
+    def test_status_collection_uses_one_multiget(self):
+        from workbench_console import collect_status
+
+        class Counting:
+            def __init__(self):
+                self.calls: list[str] = []
+
+            def console_run(self, command, seconds=0.9):
+                self.calls.append(command)
+                if command.startswith("flash get "):
+                    return "\n".join(f"{k}=V" for k in command.split()[2:]) + "\n"
+                if command == "id":
+                    return "uid=0(root)"
+                if command.startswith("cat /proc/uptime"):
+                    return "123.4 99.0"
+                return "HW_HWVER=V1.0"
+
+        session = Counting()
+        state = collect_status(session, "192.168.1.1", "REALTEK")
+        self.assertTrue(state["online"])
+        self.assertEqual(len(session.calls), 4, session.calls)
+        self.assertTrue(any(c.startswith("flash get HW_HWVER LAN_IP_ADDR")
+                           for c in session.calls), session.calls)
+        self.assertEqual(state["values"]["LAN_DHCP"], "V")
+
+    def _factory_reset(self, reboot: bool):
+        app, fake = self.app, self.fake
+        self._write(FORM)
+        self.assertTrue(app.snapshot()["production"]["factory_reset_available"])
+        count_before = len(fake.writes)
+        app.prepare_factory_reset({"reboot": reboot})
+        pending = app.snapshot()["pending"]
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending["kind"], "factory_reset")
+        self.assertEqual(len(pending["commands"]), 2 if reboot else 1)
+        self.assertEqual(len(fake.writes), count_before,
+                         "审核前不得下发任何生效命令")
+        self.assertTrue(app.approve(pending["hash"]))
+        note = wait(lambda: app.factory_reset_note and app.session is None)
+        self.assertIsNotNone(note)
+        return pending
+
+    def test_factory_reset_no_reboot(self):
+        pending = self._factory_reset(reboot=False)
+        self.assertIn("flash default cs", self.fake.writes)
+        self.assertNotIn("reboot", self.fake.writes)
+        self.assertTrue(self.fake.closed)
+        self.assertFalse(self.app.snapshot()["connected"])
+        self.assertNotIn("reboot", pending["preview"]["命令"])
+        self.assertIn("不含 reboot", pending["preview"]["是否重启"])
+
+    def test_factory_reset_with_reboot_breaks_loop(self):
+        self._factory_reset(reboot=True)
+        self.assertIn("flash default cs", self.fake.writes)
+        self.assertIn("reboot", self.fake.writes)
+        self.assertEqual(self.fake.writes[-1], "reboot", "reboot 之后不得再下发命令")
+        self.assertTrue(self.fake.closed)
+        self.assertIn("请手动重连", self.app.factory_reset_note)
+
+    # -- 终端原生命令 / 执行反馈 -------------------------------------------
+    def test_terminal_accepts_native_read_command(self):
+        mailbox: queue.Queue = queue.Queue()
+        self.app.subscribers.append(mailbox)
+        self.app.run_command("flash get HW_HWVER", "rid-1")
+        events = []
+        while not mailbox.empty():
+            events.append(mailbox.get_nowait())
+        logs = [e["text"] for e in events if e.get("type") == "log"]
+        self.assertTrue(any("$ flash get HW_HWVER" in text for text in logs), logs)
+        self.assertTrue(any("HW_HWVER=V1.0" in text for text in logs), logs)
+        self.assertTrue(any("执行完成" in text for text in logs), logs)
+        states = [e for e in events if e.get("type") == "command_state"]
+        self.assertEqual([s["status"] for s in states], ["running", "done"])
+        self.assertEqual(states[-1]["output_lines"] > 0, True)
+
+    def test_terminal_rejects_native_write_command(self):
+        mailbox: queue.Queue = queue.Queue()
+        self.app.subscribers.append(mailbox)
+        self.app.run_command("flash set HW_HWVER HACKED", "rid-2")
+        events = []
+        while not mailbox.empty():
+            events.append(mailbox.get_nowait())
+        logs = [e["text"] for e in events if e.get("type") == "log"]
+        self.assertTrue(any("门控拒绝" in text and "只读命令" in text
+                            for text in logs), logs)
+        self.assertEqual(self.fake.writes, [])
+        self.assertEqual(self.fake.values["HW_HWVER"], "V1.0")
+
+    def test_terminal_unknown_command_has_actionable_hint(self):
+        mailbox: queue.Queue = queue.Queue()
+        self.app.subscribers.append(mailbox)
+        self.app.run_command("foobar", "rid-3")
+        events = []
+        while not mailbox.empty():
+            events.append(mailbox.get_nowait())
+        logs = [e["text"] for e in events if e.get("type") == "log"]
+        self.assertTrue(any("可直接粘贴设备只读命令" in text for text in logs), logs)
+
+
+class TestLocalPersistence(unittest.TestCase):
+    """本机凭据 / 常用值持久化：全程隔离到 Temp，不写真机用户目录、不连设备。"""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.gettempdir()) / "tw-test-persistence"
+        self.tmp.mkdir(parents=True, exist_ok=True)
+        self.orig = (_gui._CRED_FILE, _gui._FORM_FILE,
+                     _gui.save_host, _gui.connect_log)
+        _gui._CRED_FILE = self.tmp / "credentials.json"
+        _gui._FORM_FILE = self.tmp / "form-defaults.json"
+        _gui.save_host = lambda host: None
+        _gui.connect_log = lambda message: None
+        for f in (_gui._CRED_FILE, _gui._FORM_FILE):
+            f.unlink(missing_ok=True)
+
+    def tearDown(self):
+        (_gui._CRED_FILE, _gui._FORM_FILE,
+         _gui.save_host, _gui.connect_log) = self.orig
+        for f in (self.tmp / "credentials.json", self.tmp / "form-defaults.json"):
+            f.unlink(missing_ok=True)
+
+    def _app(self) -> Workbench:
+        app = make_app()
+        app.refresh_state = lambda emit=True: None
+        return app
+
+    def test_credentials_status_never_exposes_password(self):
+        _gui.save_credentials("supertelnet", "Secret!123")
+        status = _gui.credentials_status()
+        self.assertEqual(status, {"saved": True, "user": "supertelnet"})
+        self.assertNotIn("password", json.dumps(status))
+        self.assertEqual(_gui.load_credentials()["password"], "Secret!123")
+
+    def test_connect_falls_back_to_saved_credentials(self):
+        _gui.save_credentials("supertelnet", "Secret!123")
+        app = self._app()
+        fake = object()
+        app._open_session = lambda user, password: fake
+        app.connect("", "")
+        self.assertIs(app.session, fake)
+        self.assertEqual(app.credentials,
+                         {"user": "supertelnet", "password": "Secret!123"})
+        self.assertFalse(app.connecting)
+
+    def test_connect_rejects_mismatched_user_without_password(self):
+        _gui.save_credentials("supertelnet", "Secret!123")
+        app = self._app()
+        app._open_session = lambda user, password: object()
+        app.connect("otheruser", "")
+        self.assertIsNone(app.session)
+
+    def test_form_defaults_builtin_save_and_reset(self):
+        app = self._app()
+        self.assertEqual(app.form_defaults, _gui.BUILTIN_FORM_DEFAULTS)
+        app.set_form_defaults({"web_user": "myuser", "web_password": "P@ss!1",
+                               "admin_user": "root", "admin_password": "YnQtcG9u"})
+        self.assertEqual(app.form_defaults["web_user"], "myuser")
+        self.assertEqual(_gui.load_form_defaults()["web_password"], "P@ss!1")
+        app.set_form_defaults({"reset": True})
+        self.assertEqual(app.form_defaults, _gui.BUILTIN_FORM_DEFAULTS)
+
+    def test_form_defaults_reject_shell_metachars(self):
+        app = self._app()
+        app.set_form_defaults({"web_user": "a; reboot", "web_password": "ok123"})
+        self.assertEqual(app.form_defaults["web_user"], "")
+        self.assertEqual(app.form_defaults["web_password"], "ok123")
+
+    def test_snapshot_exposes_form_defaults_but_not_telnet_password(self):
+        _gui.save_credentials("supertelnet", "Secret!123")
+        snap = json.dumps(self._app().snapshot(), ensure_ascii=False)
+        self.assertIn("useradmin", snap)
+        self.assertIn("supertelnet", snap)
+        self.assertNotIn("Secret!123", snap)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

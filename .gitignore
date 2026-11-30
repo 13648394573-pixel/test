@@ -1,0 +1,27 @@
+# Nested repository: backend/frontend source is tracked separately in app-src/
+/app-src/
+
+# Local runtime data and secrets (never commit)
+/databases/
+/local/
+/artifacts/
+/.workbuddy/
+/.pytest_cache/
+/gui-profile/
+credentials.json
+form-defaults.json
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+
+# Transient files
+*.log
+*.port
+*.tmp
+*.bak
+Thumbs.db
+.DS_Store

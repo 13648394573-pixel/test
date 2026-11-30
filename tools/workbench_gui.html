@@ -1,0 +1,1024 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TestWorkbench 桌面工作台</title>
+<style>
+  :root{
+    --bg:#f4f7fb; --card:#ffffff; --surface:#f8fafc; --surface-2:#eef3f9;
+    --ink:#111827; --muted:#334155; --line:#dbe3ed; --line-strong:#b9c6d6;
+    --blue:#1d4ed8; --blue-soft:#eff6ff; --blue-line:#bfdbfe;
+    --green:#15803d; --green-soft:#ecfdf5; --green-line:#bbf7d0;
+    --amber:#b45309; --amber-soft:#fffbeb; --amber-line:#fde68a;
+    --red:#b91c1c; --red-soft:#fef2f2; --red-line:#fecaca;
+    --term:#0f172a; --term-ink:#d1fae5;
+    --on-accent:#ffffff; --shadow:0 2px 10px rgba(30,41,59,.05);
+    --prod-top:#f7faff;
+  }
+  [data-theme="dark"]{
+    --bg:#0f172a; --card:#182236; --surface:#1e293b; --surface-2:#243247;
+    --ink:#f8fafc; --muted:#cbd5e1; --line:#33445e; --line-strong:#4a6080;
+    --blue:#93c5fd; --blue-soft:#1d3557; --blue-line:#2b5488;
+    --green:#86efac; --green-soft:#163b2a; --green-line:#276b47;
+    --amber:#fcd34d; --amber-soft:#3b2d12; --amber-line:#6b5218;
+    --red:#fca5a5; --red-soft:#3b1d1d; --red-line:#7a3030;
+    --on-accent:#0b1220; --shadow:0 2px 14px rgba(0,0,0,.3);
+    --prod-top:#1a2942;
+  }
+  *{box-sizing:border-box}
+  ::-webkit-scrollbar{width:9px;height:9px}
+  ::-webkit-scrollbar-thumb{background:var(--line-strong);border-radius:8px}
+  ::-webkit-scrollbar-track{background:transparent}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;font-size:15px;
+       transition:background .2s,color .2s}
+  button{font-family:inherit;font-size:14px;border:1px solid var(--blue);background:var(--blue);
+         color:var(--on-accent);border-radius:8px;padding:8px 15px;cursor:pointer;
+         transition:filter .15s,transform .1s,background .2s;white-space:nowrap}
+  button:hover{filter:brightness(1.08)} button:active{transform:translateY(1px)}
+  button.ghost{background:var(--card);color:var(--ink);border-color:var(--line-strong)}
+  button.ghost:hover{border-color:var(--line-strong);color:var(--blue)}
+  button.outline{background:var(--card);color:var(--blue);border-color:var(--blue-line)}
+  button.warnbtn{background:var(--amber);border-color:var(--amber)}
+  button.dangerbtn{background:var(--red);border-color:var(--red)}
+  button:disabled{opacity:.5;cursor:not-allowed;filter:none}
+  button.sm{padding:6px 11px;font-size:12.5px}
+  input,select{font-family:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line);
+        border-radius:8px;background:var(--card);color:var(--ink);outline:none;width:100%;
+        transition:border-color .15s,box-shadow .15s}
+  input:focus,select:focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-soft)}
+  input.missing{border-color:var(--red);box-shadow:0 0 0 3px var(--red-soft)}
+  input::placeholder{color:var(--muted);opacity:.9}
+  .app{max-width:1520px;margin:0 auto;padding:18px 20px 12px}
+  header{display:flex;align-items:center;justify-content:space-between;gap:16px;
+         background:var(--card);border:1px solid var(--line);border-radius:15px;
+         padding:14px 20px;box-shadow:var(--shadow)}
+  .brand{display:flex;align-items:center;gap:12px;min-width:0}
+  .logo{width:44px;height:44px;border-radius:11px;background:linear-gradient(135deg,#2563eb,#0ea5e9);
+        color:#fff;font-weight:700;display:grid;place-items:center;letter-spacing:1px;flex-shrink:0}
+  h1{font-size:18px;margin:0;white-space:nowrap}
+  .brand p{margin:3px 0 0;color:var(--muted);font-size:12.5px;white-space:nowrap;
+           overflow:hidden;text-overflow:ellipsis}
+  .head-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+  .badge{font-size:12.5px;padding:5px 11px;border-radius:20px;background:var(--surface-2);
+         color:var(--ink);border:1px solid var(--line);white-space:nowrap}
+  .badge.on{background:var(--green-soft);color:var(--green);border-color:var(--green-line)}
+  .badge.off{background:var(--red-soft);color:var(--red);border-color:var(--red-line)}
+  .badge.gate{background:var(--blue-soft);color:var(--blue);border-color:var(--blue-line)}
+  .badge.gate.hot{background:var(--amber-soft);color:var(--amber);border-color:var(--amber-line)}
+  main{display:grid;grid-template-columns:minmax(360px,34%) 1fr;gap:14px;margin-top:14px}
+  .col{display:flex;flex-direction:column;gap:14px;min-width:0}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:15px;padding:16px 18px;
+        box-shadow:var(--shadow);min-width:0}
+  .card h2{font-size:15px;margin:0 0 12px;display:flex;align-items:center;gap:8px}
+  .card h2:before{content:"";width:3px;height:15px;background:var(--blue);border-radius:2px}
+  .card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px}
+  .card-head h2{margin:0}
+  .hint{color:var(--muted);font-size:12.5px;line-height:1.6;margin:8px 0 0}
+  .card-head .hint{margin:0;text-align:right}
+  .errbox{display:none;color:var(--red);background:var(--red-soft);border:1px solid var(--red-line);
+          border-radius:9px;padding:9px 11px;font-size:12.5px;line-height:1.6;margin-top:10px;
+          word-break:break-all}
+  .notice{display:none;color:var(--amber);background:var(--amber-soft);
+          border:1px solid var(--amber-line);border-radius:9px;padding:9px 11px;
+          font-size:12.5px;margin:0 0 11px;position:relative;overflow:hidden}
+  .notice.show{display:block}
+  .notice:after{content:"";position:absolute;left:0;bottom:0;height:2px;width:36%;
+                background:var(--amber);animation:slide 1.4s ease-in-out infinite}
+  @keyframes slide{0%{transform:translateX(-100%)}100%{transform:translateX(280%)}}
+  .form-row{display:grid;grid-template-columns:76px 1fr;align-items:center;gap:9px;margin-bottom:10px}
+  .form-row label{color:var(--ink);font-size:13.5px;font-weight:600}
+  .check{display:flex;align-items:center;gap:7px;color:var(--ink);font-size:12.5px;margin:4px 0 10px}
+  .check input{width:auto;accent-color:var(--blue)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .pass{position:relative;min-width:0}
+  .pass input{padding-right:56px}
+  .pass .eye{position:absolute;right:4px;top:5px;padding:4px 7px;font-size:12px;
+             background:transparent;border-color:transparent;color:var(--muted);border-radius:6px}
+  .pass .eye:hover{background:var(--surface-2);color:var(--blue);filter:none}
+  .help{margin-top:11px;border-top:1px dashed var(--line);padding-top:9px}
+  .help summary{cursor:pointer;color:var(--blue);font-size:12.5px;outline:none;list-style:none}
+  .help summary:before{content:"▸ ";display:inline-block;transition:transform .15s}
+  .help[open] summary:before{transform:rotate(90deg)}
+  .help p{color:var(--muted);font-size:12.5px;line-height:1.75;margin:8px 0 0}
+  .help code{background:var(--surface-2);padding:1px 5px;border-radius:4px}
+  .link-strip{display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:9px;
+              font-size:12.5px;margin-bottom:10px;border:1px solid var(--line);
+              background:var(--surface);color:var(--ink);min-width:0;
+              overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .link-strip.on{background:var(--green-soft);border-color:var(--green-line);color:var(--green)}
+  .link-strip.off{background:var(--red-soft);border-color:var(--red-line);color:var(--red)}
+  .metrics{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+  .metric{background:var(--surface);border:1px solid var(--line);border-radius:10px;
+          padding:9px 11px;min-width:0}
+  .metric .k{color:var(--muted);font-size:11.5px;font-weight:600;letter-spacing:.4px;text-transform:uppercase}
+  .metric .v{font-family:Consolas,"Cascadia Mono",monospace;font-size:17px;margin-top:3px;
+             white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .kv{margin-top:10px;border-top:1px dashed var(--line);padding-top:9px;
+      color:var(--ink);font-size:12.5px}
+  .func-card{border-color:var(--green-line)}
+  .func-card h2:before{background:var(--green)}
+  .func-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .ftest{border:1px solid var(--line);border-radius:11px;padding:11px 12px;
+         background:var(--surface);display:flex;flex-direction:column;gap:8px;min-width:0}
+  .ftest.pass{border-color:var(--green-line);background:var(--green-soft)}
+  .ftest.fail{border-color:var(--red-line);background:var(--red-soft)}
+  .ftest-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+  .ftest-head b{font-size:14px}
+  .ft-badge{font-size:11.5px;padding:3px 8px;border-radius:20px;background:var(--surface-2);
+            color:var(--ink);white-space:nowrap}
+  .ft-badge.pass{background:var(--green-soft);color:var(--green)}
+  .ft-badge.fail{background:var(--red-soft);color:var(--red)}
+  .ft-badge.wait{background:var(--amber-soft);color:var(--amber)}
+  .ftest code{display:block;font-family:Consolas,monospace;font-size:12.5px;color:var(--ink);
+              background:var(--card);border:1px solid var(--line);border-radius:6px;
+              padding:6px 8px;word-break:break-all;line-height:1.6;white-space:pre-wrap}
+  .ftest .sig,.ftest .src,.ftest .last{color:var(--muted);font-size:12px;line-height:1.5;
+                                        word-break:break-all}
+  .ftest-btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto}
+  .ftest-btns button{padding:6px 9px;font-size:12.5px}
+  .reveal-note{color:var(--amber);font-size:12px;margin:8px 0 0}
+  .terminal-card{display:flex;flex-direction:column}
+  .cmd-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .cmd-row input{flex:1 1 300px;font-family:Consolas,"Cascadia Mono",monospace;width:auto}
+  .cmd-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:9px}
+  .cmd-state{font-size:12.5px;padding:4px 10px;border-radius:20px;background:var(--surface-2);
+             color:var(--ink);white-space:nowrap;max-width:380px;overflow:hidden;
+             text-overflow:ellipsis}
+  .cmd-state.run{background:var(--amber-soft);color:var(--amber)}
+  .cmd-state.ok{background:var(--green-soft);color:var(--green)}
+  .cmd-state.bad{background:var(--red-soft);color:var(--red)}
+  .chips{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:11px 0 9px}
+  .chips .lbl{color:var(--muted);font-size:12.5px;margin-right:2px}
+  .chip{background:var(--surface);border:1px solid var(--line);color:var(--ink);
+        padding:5px 10px;border-radius:20px;font-size:12.5px;cursor:pointer;
+        font-family:Consolas,monospace;transition:.15s}
+  .chip:hover{background:var(--blue-soft);border-color:var(--blue-line);color:var(--blue)}
+  .log{background:var(--term);color:var(--term-ink);border-radius:10px;padding:12px 14px;
+       font-family:Consolas,"Cascadia Mono",monospace;font-size:13.5px;line-height:1.6;
+       height:330px;min-height:170px;overflow:auto;resize:vertical;
+       white-space:pre-wrap;word-break:break-all;border:1px solid #1e293b}
+  .log .warn{color:#fde68a} .log .err{color:#fecaca} .log .ok{color:#bbf7d0}
+  footer{display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:12.5px;
+         padding:11px 4px 4px;flex-wrap:wrap}
+  .modal{position:fixed;inset:0;background:rgba(15,23,42,.5);display:none;
+         align-items:center;justify-content:center;z-index:50;padding:20px}
+  .modal.show{display:flex}
+  .modal-box{background:var(--card);border-radius:16px;width:min(820px,94vw);max-height:88vh;
+             display:flex;flex-direction:column;padding:20px 22px;
+             box-shadow:0 24px 70px rgba(15,23,42,.34);border:1px solid var(--line)}
+  .modal-box.danger{border-color:var(--red-line)}
+  .modal-box.danger h3{color:var(--red)}
+  .modal-body{overflow:auto;min-height:0}
+  .modal-box h3{margin:0 0 4px;font-size:18px}
+  .modal-box .sub{color:var(--muted);font-size:12.5px;margin:0 0 14px;line-height:1.6}
+  .m-alert{display:none;background:var(--red-soft);border:1px solid var(--red-line);
+           color:var(--red);border-radius:9px;padding:10px 12px;font-size:12.5px;
+           line-height:1.7;margin-bottom:12px}
+  .m-alert.show{display:block}
+  table{width:100%;border-collapse:collapse;margin-bottom:14px}
+  td{border-bottom:1px solid var(--line);padding:7px 4px;font-size:13.5px;vertical-align:top}
+  td:first-child{color:var(--ink);width:128px;white-space:nowrap}
+  td:last-child{font-family:Consolas,monospace;word-break:break-all}
+  .hashbox{background:var(--amber-soft);border:1px solid var(--amber-line);border-radius:9px;
+           padding:10px 12px;margin-bottom:12px;font-size:13.5px;color:var(--ink)}
+  .hashbox b{font-family:Consolas,monospace;font-size:16px;color:var(--amber);letter-spacing:1px}
+  .modal-actions{display:flex;gap:8px;margin-top:12px;flex-shrink:0}
+  .prod-card{border-color:var(--blue-line);background:linear-gradient(180deg,var(--prod-top),var(--card) 46%)}
+  .prod-card h2:before{background:var(--blue)}
+  .steps{display:flex;align-items:center;flex-wrap:wrap;gap:6px;background:var(--surface);
+         border:1px solid var(--line);border-radius:10px;padding:9px 12px;margin-bottom:12px}
+  .step{display:flex;align-items:center;gap:6px;color:var(--ink);font-size:12.5px;
+        white-space:nowrap;flex:1 1 auto;min-width:0}
+  .step i{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;
+          background:var(--surface-2);color:var(--ink);font-style:normal;font-size:11.5px;
+          font-weight:700;flex-shrink:0}
+  .step:not(:last-child):after{content:"";height:1px;background:var(--line);flex:1;margin:0 6px}
+  .step.active{color:var(--blue);font-weight:600}
+  .step.active i{background:var(--blue);color:var(--on-accent)}
+  .step.done{color:var(--green)}
+  .step.done i{background:var(--green-soft);color:var(--green);border:1px solid var(--green-line)}
+  .guard{display:none;align-items:center;gap:8px;background:var(--amber-soft);
+         border:1px solid var(--amber-line);color:var(--amber);border-radius:9px;
+         padding:8px 11px;font-size:12.5px;line-height:1.5;margin-bottom:11px}
+  .guard.show{display:flex}
+  .group{border:1px solid var(--line);border-radius:11px;padding:11px 12px 12px;
+         margin-bottom:10px;background:var(--card)}
+  .group-head{display:flex;align-items:baseline;gap:9px;margin-bottom:10px;flex-wrap:wrap}
+  .group-head b{font-size:14px}
+  .group-head span{color:var(--muted);font-size:12.5px}
+  .prod-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .prod-grid .field{display:flex;flex-direction:column;gap:5px;min-width:0}
+  .prod-grid label{color:var(--ink);font-size:12.5px;font-weight:600}
+  .prod-grid .field.opt label:after{content:" · 可选";color:var(--blue)}
+  .prod-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+  .prod-sub{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px;
+            padding-top:10px;border-top:1px dashed var(--line)}
+  .prod-sub .hint{margin:0;flex:1 1 280px}
+  .result-box{display:none;margin-top:12px;border-top:1px dashed var(--line);padding-top:11px}
+  .result-box.show{display:block}
+  .result-head{display:flex;align-items:center;gap:10px;margin-bottom:9px;font-size:13.5px;flex-wrap:wrap}
+  .result-head b{font-size:16px}
+  .cmd-list{max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:9px;
+            background:var(--card)}
+  .cmd-list table{margin:0}
+  .cmd-list th{position:sticky;top:0;background:var(--surface);color:var(--ink);font-size:11.5px;
+               text-align:left;padding:7px;border-bottom:1px solid var(--line);z-index:1}
+  .cmd-list td{font-family:Consolas,monospace;font-size:12.5px;padding:5px 6px;white-space:nowrap}
+  .cmd-list td.wrap{white-space:normal;word-break:break-all}
+  .st-pass{color:var(--green);font-weight:600}
+  .st-fail{color:var(--red);font-weight:600}
+  .st-wait{color:var(--amber);font-weight:600}
+  .saved-tip{display:none;margin:0 0 9px;padding:6px 9px;border-radius:8px;font-size:12.5px;
+             background:var(--surface-2);color:var(--ink);border:1px solid var(--line)}
+  .saved-tip.show{display:block}
+  .saved-tip.on{background:var(--green-soft);color:var(--green);border-color:var(--green-line)}
+  .group-tools{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-left:auto}
+  .group-tools button{padding:4px 9px;font-size:12px}
+  .toast{position:fixed;right:22px;bottom:22px;z-index:9999;max-width:360px;
+         padding:11px 16px;border-radius:11px;font-size:13.5px;line-height:1.5;
+         background:var(--ink);color:var(--card);box-shadow:0 10px 30px rgba(15,23,42,.24);
+         opacity:0;transform:translateY(14px) scale(.97);pointer-events:none;
+         transition:opacity .26s ease,transform .26s cubic-bezier(.22,1,.36,1)}
+  .toast.show{opacity:1;transform:none}
+
+  @keyframes cardIn{from{opacity:0;transform:translateY(12px) scale(.995)}to{opacity:1;transform:none}}
+  .card.enter{animation:cardIn .48s cubic-bezier(.22,1,.36,1) both;animation-delay:var(--d,0ms)}
+  @keyframes fadeUp{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
+  .log>div.newline{animation:fadeUp .24s ease-out both}
+  @keyframes rippleOut{from{transform:translate(-50%,-50%) scale(0);opacity:.4}
+                       to{transform:translate(-50%,-50%) scale(9);opacity:0}}
+  button .ripple{position:absolute;width:14px;height:14px;border-radius:50%;
+                 background:currentColor;pointer-events:none;
+                 transform:translate(-50%,-50%);animation:rippleOut .55s ease-out forwards}
+  button{position:relative;overflow:hidden}
+  button:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 5px 14px rgba(37,99,235,.18)}
+  button:active:not(:disabled){transform:translateY(1px) scale(.985);box-shadow:none}
+  @keyframes softPulse{0%,100%{box-shadow:0 0 0 0 rgba(22,163,74,.28)}
+                       50%{box-shadow:0 0 0 5px rgba(22,163,74,0)}}
+  .badge.on{animation:softPulse 2.6s ease-in-out infinite}
+  @keyframes hotBlink{0%,100%{opacity:1}50%{opacity:.6}}
+  .badge.gate.hot{animation:hotBlink 1.4s ease-in-out infinite}
+  @keyframes stepGlow{0%,100%{box-shadow:0 0 0 0 rgba(37,99,235,.32)}
+                      50%{box-shadow:0 0 0 5px rgba(37,99,235,0)}}
+  .step.active i{animation:stepGlow 2s ease-in-out infinite}
+  @keyframes valueBump{0%{color:var(--blue);transform:translateY(-2px)}100%{color:inherit;transform:none}}
+  .metrics.bump .metric .v{animation:valueBump .6s ease-out}
+  .chip,.metric,.ftest,.card,.badge,.step i,.link-strip,.cmd-state{
+    transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease,
+               background .2s ease,color .2s ease}
+  .chip:hover{transform:translateY(-2px);box-shadow:0 4px 10px rgba(30,41,59,.09)}
+  .metric:hover{transform:translateY(-2px);border-color:var(--blue-line)}
+  .ftest:hover{transform:translateY(-2px);box-shadow:0 6px 16px rgba(30,41,59,.08)}
+  .link-strip.on{position:relative;overflow:hidden}
+  .link-strip.on:after{content:"";position:absolute;top:0;bottom:0;left:0;width:28%;
+    background:linear-gradient(90deg,transparent,rgba(255,255,255,.42),transparent);
+    animation:slide 3.6s linear infinite;pointer-events:none}
+  ::selection{background:var(--blue-soft);color:var(--ink)}
+  @media(max-width:1120px){main{grid-template-columns:1fr}.log{height:290px}
+                           .card-head .hint{display:none}}
+  @media(max-width:720px){.app{padding:10px}
+                          header{flex-direction:column;align-items:flex-start}
+                          .head-right{justify-content:flex-start}
+                          .prod-grid,.func-grid{grid-template-columns:1fr}
+                          .steps{flex-wrap:wrap;gap:8px}
+                          .step{flex:0 0 auto}.step:not(:last-child):after{display:none}}
+  @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="brand">
+      <div class="logo">TW</div>
+      <div><h1>TestWorkbench 桌面工作台</h1><p id="subTitle">REALTEK · 192.168.1.1 · 产测半自动 / 按钮审核</p></div>
+    </div>
+    <div class="head-right">
+      <span class="badge off" id="connBadge">● 未连接</span>
+      <span class="badge gate" id="gateBadge">按钮审核</span>
+      <button id="btnConnectTop">连接设备</button>
+      <button id="btnRefresh" class="outline">刷新状态</button>
+      <button id="btnTheme" class="ghost sm" title="切换深色 / 浅色">深色</button>
+      <button id="btnShutdown" class="ghost sm">退出</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="col left">
+      <div class="card" id="loginCard">
+        <h2>连接设备</h2>
+        <p class="notice" id="connStatus"></p>
+        <div id="loginForm">
+          <div class="form-row"><label>管理 IP</label><select id="host"></select></div>
+          <div class="form-row" id="hostCustomRow" style="display:none">
+            <label>新 IP</label><input id="hostCustom" autocomplete="off" placeholder="输入 IPv4，例 192.168.1.1"></div>
+          <div class="form-row"><label>账号</label><input id="user" autocomplete="off" placeholder="telnet 账号"></div>
+          <div class="form-row"><label>口令</label>
+            <div class="pass"><input id="password" type="password" placeholder="telnet 口令">
+              <button type="button" class="eye" id="btnLoginPassEye">显示</button></div>
+          </div>
+          <label class="check"><input type="checkbox" id="remember" checked> 记住账号口令，下次免填（仅本机用户目录）</label>
+          <div class="saved-tip" id="credBadge"></div>
+          <div class="row"><button id="btnConnect">连接并采集状态</button><button id="btnForget" class="ghost sm">清除记住</button></div>
+        </div>
+        <div id="connectedBox" style="display:none">
+          <div class="kv" id="connectedInfo">—</div>
+          <div class="row" style="margin-top:10px"><button id="btnDisconnect" class="ghost">断开并切换设备</button></div>
+        </div>
+        <details class="help">
+          <summary>填写帮助 / 连接说明</summary>
+          <p><b>填写要点</b>：先从下拉选 telnet 管理 IP（常用地址 + 历史连接成功地址），或选「自定义 / 新地址」填一个 IPv4；连接成功后该地址会被记住，下次双击默认连它。账号与口令填同一组设备 telnet 凭据，两栏内容一致、全小写、<b>不要带空格或引号</b>；程序自动 <code>su</code> 提权到 root，无需填 root 账号。</p>
+          <p>目标地址与凭据只写本机用户目录，不进仓库、日志、证据；telnet 端口固定 23。连接与状态采集约需 5–15 秒。</p>
+        </details>
+        <p class="errbox" id="loginError"></p>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>设备状态</h2>
+          <label class="check" style="margin:0"><input type="checkbox" id="autoRefresh"> 自动刷新 5s</label></div>
+        <div class="link-strip" id="linkStrip">等待设备状态…</div>
+        <div class="metrics" id="metrics"></div>
+        <div class="kv" id="kv">MAC / SN / 口令类字段一律 &lt;REDACTED&gt;</div>
+      </div>
+    </section>
+
+    <section class="col right">
+      <div class="card prod-card" id="prodCard">
+        <div class="card-head"><h2>产测写入 · 7 项必填 + 可选账号口令</h2>
+          <span class="hint">填写 → 送审 → 写入回读 → 恢复出厂生效</span></div>
+
+        <div class="steps" id="prodSteps">
+          <div class="step" data-step="1"><i>1</i><span>填写标识</span></div>
+          <div class="step" data-step="2"><i>2</i><span>审核计划</span></div>
+          <div class="step" data-step="3"><i>3</i><span>写入回读</span></div>
+          <div class="step" data-step="4"><i>4</i><span>恢复出厂生效</span></div>
+        </div>
+
+        <div class="guard" id="prodGuard">尚未连接设备：可先填写并生成计划；执行写入前需先在左侧连接。</div>
+
+        <div class="group">
+          <div class="group-head"><b>① 设备标识</b><span>全部必填 · 5G 自动带出 -5G，定制可手改</span></div>
+          <div class="prod-grid">
+            <div class="field"><label>产测方案</label><select id="prodProfile"></select></div>
+            <div class="field"><label>客户代码</label><input id="prodCustomer" placeholder="例 C11470-03"></div>
+            <div class="field"><label>SN</label><input id="prodSn" placeholder="例 XPONDD91C1E6"></div>
+            <div class="field"><label>MAC</label><input id="prodMac" placeholder="例 60:D2:DD:91:C1:E6"></div>
+            <div class="field"><label>SSID 2.4G</label><input id="prodSsid" placeholder="例 XPON-1234"></div>
+            <div class="field"><label>SSID 5G（由 2.4G 自动带出 -5G，可手改）</label><input id="prodSsid5g" placeholder="例 XPON-1234-5G"></div>
+            <div class="field"><label>厂商 ID（手填）</label><input id="prodVendor" placeholder="例 XPON / HWTC / BTPT"></div>
+            <div class="field"><label>型号（瑞昱会写 3 个键）</label><input id="prodModel" placeholder="例 UN-G728AX / M851"></div>
+          </div>
+        </div>
+
+        <div class="group">
+          <div class="group-head"><b>② 账号口令</b>
+            <span class="group-tools">
+              <span>已预填常用值 · 成对填写，留空保持设备现值</span>
+              <button type="button" class="ghost sm" id="btnSaveDefaults">记住当前值</button>
+              <button type="button" class="ghost sm" id="btnResetDefaults">恢复默认</button>
+            </span></div>
+          <div class="prod-grid">
+            <div class="field opt"><label>普通用户名</label><input id="prodWebUser" autocomplete="off" placeholder="留空保持设备现值"></div>
+            <div class="field opt"><label>普通用户口令</label>
+              <div class="pass"><input id="prodWebPass" type="password" autocomplete="new-password" placeholder="须与用户名成对填写">
+                <button type="button" class="eye" id="btnWebPassEye">显示</button></div>
+            </div>
+            <div class="field opt"><label>超级用户名</label><input id="prodAdminUser" autocomplete="off" placeholder="留空保持设备现值"></div>
+            <div class="field opt"><label>超级用户口令</label>
+              <div class="pass"><input id="prodAdminPass" type="password" autocomplete="new-password" placeholder="须与用户名成对填写">
+                <button type="button" class="eye" id="btnAdminPassEye">显示</button></div>
+            </div>
+          </div>
+          <div class="saved-tip" id="formSavedTip"></div>
+          <p class="hint">口令只在内存中使用：审核弹窗、结果表、日志一律 &lt;REDACTED&gt;；不支持空格、引号与 shell 元字符。MTK 方案资料没有超级账号写入命令，会自动跳过。WPA / 版本不下发。</p>
+        </div>
+
+        <div class="prod-actions">
+          <button id="btnProdPrepare">生成写入计划并送审</button>
+          <button id="btnFactoryReset" class="dangerbtn">恢复出厂（随时可按）</button>
+          <button id="btnProdRollback" class="warnbtn" disabled>回滚到基线</button>
+          <button id="btnProdClear" class="ghost sm">清空</button>
+        </div>
+        <div class="prod-sub">
+          <label class="check" style="margin:0"><input type="checkbox" id="prodSkipReboot"> 跳过 reboot（仅恢复出厂，不重启）</label>
+          <span class="hint" id="prodNote">5G 由 2.4G 自动带出 -5G（定制可手改）；型号、厂商 ID 手填；账号口令已预填常用值。</span>
+        </div>
+        <p class="errbox" id="prodError"></p>
+
+        <div class="result-box" id="prodResult">
+          <div class="result-head"><b id="prodVerdict"></b><span class="hint" id="prodSummary" style="margin:0"></span></div>
+          <div class="cmd-list">
+            <table><thead><tr><th>字段</th><th>命令</th><th>目标</th><th>回读</th><th>结果</th></tr></thead>
+            <tbody id="prodRows"></tbody></table>
+          </div>
+        </div>
+      </div>
+
+      <div class="card func-card" id="funcCard">
+        <div class="card-head"><h2>功能测试 · 三套方案</h2>
+          <span class="hint">当前方案 <b id="ftProfileName">—</b> · 动作经按钮审核 · 人工判定</span></div>
+        <p class="hint" style="margin:0 0 10px">四个测试框随上方「产测方案」自动切换；命令全部来自对应方案资料，开始与「结束 / 复位」分开，审核前零下发。语音 / 按键 / 指示灯需人眼人耳确认，USB 可按回显自动判定。</p>
+        <div class="func-grid" id="funcGrid"></div>
+      </div>
+
+      <div class="card terminal-card">
+        <div class="card-head"><h2>终端操控</h2>
+          <span class="hint">只读命令直通 · 白名单校验</span></div>
+        <div class="cmd-row">
+          <input id="cmdInput" placeholder="例：flash get HW_HWVER / cat /etc/version / help（↑↓ 翻历史）">
+          <button id="btnRun">执行</button>
+        </div>
+        <div class="cmd-tools">
+          <span class="cmd-state" id="cmdState">就绪</span>
+          <button id="btnClearLog" class="ghost sm">清空日志</button>
+          <button id="btnCopyLog" class="ghost sm">复制日志</button>
+          <label class="check" style="margin:0"><input type="checkbox" id="optAutoScroll" checked> 自动滚动</label>
+          <label class="check" style="margin:0"><input type="checkbox" id="optReveal" checked> 显示原始回显</label>
+        </div>
+        <p class="hint reveal-note" id="revealNote">已开启：只读回显不再脱敏，SUPER_NAME / SUPER_PASSWORD、SN、MAC 等会明文显示在本机终端，便于核对写入值；仍受只读白名单约束，且只走本机 SSE 展示，不写审计 / 证据文件。复制日志或离机前请关闭。</p>
+        <div class="chips" id="chips"><span class="lbl">快捷指令</span></div>
+        <div class="log" id="log"></div>
+        <p class="hint">写入 / 恢复出厂 / reboot 不在终端执行，请用上方「产测写入」表单与按钮审核。</p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <span>本地服务仅绑定 127.0.0.1 · 稳定 token · 设备动作单线程串行 · 产测按钮审核</span>
+    <span>写入审计：artifacts/production-write-test/console-audit.jsonl（脱敏）</span>
+    <span id="footAt">—</span>
+  </footer>
+</div>
+
+<div class="modal" id="modal">
+  <div class="modal-box" id="modalBox">
+    <h3 id="mTitle">人工审核</h3>
+    <p class="sub" id="mSub"></p>
+    <div class="modal-body">
+      <div class="m-alert" id="mAlert"></div>
+      <table id="mTable"></table>
+      <div class="hashbox" id="mHashBox">审核编号：<b id="mHash"></b>
+        <span class="hint" style="display:block;margin:4px 0 0">仅用于审计留痕，<b>无需输入任何文本</b></span>
+      </div>
+      <div id="mCmdWrap" style="display:none">
+        <p class="hint" style="margin:0 0 6px"><b>逐条写入命令</b>（写入前逐键采集基线，写后逐键回读比对）</p>
+        <div class="cmd-list"><table>
+          <thead><tr><th>字段</th><th>命令</th><th>目标值</th></tr></thead>
+          <tbody id="mCmdRows"></tbody>
+        </table></div>
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button id="mConfirm" class="warnbtn">批准写入</button>
+      <button id="mCancel" class="ghost">取消</button>
+    </div>
+    <p class="hint" id="mHint">点「批准写入」即下发，点「取消」不下发任何写入；挂起 120 秒后自动失效。</p>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const TOKEN = "__TW_TOKEN__";
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let S = {};
+let modalHandler = null;
+// 手动选过方案后不再被 SSE 状态刷新拉回，否则功能测试框里切方案会被重置。
+let profileTouched = false;
+let formDefaultsSig = "", ssid5gTouched = false, toastTimer = null, lastMetricsHtml = "";
+const FORM_FIELDS = {web_user:"prodWebUser", web_password:"prodWebPass",
+                     admin_user:"prodAdminUser", admin_password:"prodAdminPass"};
+let theme = "light";
+
+function toast(msg){
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(()=>t.classList.remove("show"), 2600);
+}
+function playEntry(){
+  document.querySelectorAll(".card").forEach((el,i)=>{
+    el.style.setProperty("--d", (i*65)+"ms");
+    el.classList.add("enter");
+  });
+}
+document.addEventListener("pointerdown", e=>{
+  const b = e.target && e.target.closest && e.target.closest("button");
+  if(!b || b.disabled) return;
+  try{
+    const r = document.createElement("span"), box = b.getBoundingClientRect();
+    r.className = "ripple";
+    r.style.left = (e.clientX - box.left) + "px";
+    r.style.top = (e.clientY - box.top) + "px";
+    b.appendChild(r);
+    setTimeout(()=>r.remove(), 600);
+  }catch(_){}
+});
+try{ theme = localStorage.getItem("tw-theme") || "light"; }catch(e){}
+document.documentElement.dataset.theme = theme;
+function applyTheme(){
+  document.documentElement.dataset.theme = theme;
+  $("btnTheme").textContent = theme === "dark" ? "浅色" : "深色";
+}
+$("btnTheme").onclick = ()=>{
+  theme = theme === "dark" ? "light" : "dark";
+  try{ localStorage.setItem("tw-theme", theme); }catch(e){}
+  applyTheme();
+};
+applyTheme();
+
+function togglePass(inputId, btnId){
+  const el = $(inputId), btn = $(btnId);
+  const show = el.type === "password";
+  el.type = show ? "text" : "password";
+  btn.textContent = show ? "隐藏" : "显示";
+}
+[["password","btnLoginPassEye"],["prodWebPass","btnWebPassEye"],
+ ["prodAdminPass","btnAdminPassEye"]].forEach(([i,b])=>{
+  $(b).onclick = ()=>togglePass(i,b);
+});
+
+async function api(path, body){
+  const r = await fetch(path, {method:"POST", headers:{"Content-Type":"application/json","X-TW-Token":TOKEN},
+                               body:JSON.stringify(body||{})});
+  if(!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+async function loadState(){
+  try{
+    const r = await fetch("/api/state", {headers:{"X-TW-Token":TOKEN}});
+    S = await r.json(); render();
+  }catch(e){ appendLog("[前端] 状态读取失败：" + e.message, "err"); }
+}
+function appendLog(text, cls){
+  const box = $("log");
+  const line = document.createElement("div");
+  if(cls) line.className = cls;
+  else if(/门控拒绝|失败|错误|MISMATCH/.test(text)) line.className = "err";
+  else if(/已放行|完成|OK|已连接|通过/.test(text)) line.className = "ok";
+  else if(/⏳|⚠|审批|挂起/.test(text)) line.className = "warn";
+  line.textContent = text;
+  line.classList.add("newline");
+  box.appendChild(line);
+  while(box.childNodes.length > 800) box.removeChild(box.firstChild);
+  if($("optAutoScroll").checked) box.scrollTop = box.scrollHeight;
+  const err = $("loginError");
+  if(/连接失败/.test(text)){
+    err.textContent = text; err.style.display = "block";
+    $("btnConnect").disabled = false; $("btnConnect").textContent = "连接并采集状态";
+    $("connStatus").className = "notice";
+  }
+  else if(/已连接 .*:\d+/.test(text)){ err.style.display = "none"; }
+}
+function setCmdState(text, cls){
+  const el = $("cmdState");
+  el.textContent = text;
+  el.className = "cmd-state" + (cls ? " " + cls : "");
+}
+function metric(k, v){ return `<div class="metric"><div class="k">${esc(k)}</div><div class="v" title="${esc(v)}">${esc(v)}</div></div>`; }
+function setMetrics(html){
+  if(html === lastMetricsHtml) return;
+  lastMetricsHtml = html;
+  const box = $("metrics");
+  box.innerHTML = html;
+  box.classList.remove("bump");
+  void box.offsetWidth;
+  box.classList.add("bump");
+}
+function renderCredentials(){
+  const c = S.credentials || {}, badge = $("credBadge");
+  badge.className = "saved-tip show" + (c.saved ? " on" : "");
+  badge.textContent = c.saved
+    ? "✓ 已记住 " + (c.user || "") + " · 账号口令留空即可直接连接"
+    : "尚未记住：连接成功后自动记住，下次免填";
+  if(c.saved && !$("user").value) $("user").value = c.user || "";
+  $("password").placeholder = c.saved ? "已记住，留空即可" : "telnet 口令";
+}
+function syncFormDefaults(values, force){
+  const d = values || S.form_defaults || {}, sig = JSON.stringify(d);
+  if(!force && sig === formDefaultsSig) return;
+  formDefaultsSig = sig;
+  Object.entries(FORM_FIELDS).forEach(([k,id])=>{
+    if(force || !$(id).value) $(id).value = d[k] || "";
+  });
+  const has = Object.values(d).some(Boolean), tip = $("formSavedTip");
+  tip.className = "saved-tip show" + (has ? " on" : "");
+  tip.textContent = has ? "✓ 常用值已预填（仅本机用户目录，可随时修改）"
+                        : "未设置常用值：填好后点「记住当前值」";
+}
+function renderHosts(){
+  const sel = $("host"), hosts = S.hosts || [];
+  const sig = hosts.join("|");
+  if(sel.dataset.sig !== sig){
+    sel.innerHTML = hosts.map(h=>`<option value="${esc(h)}">${esc(h)}</option>`).join("") +
+                    `<option value="__custom__">自定义 / 新地址…</option>`;
+    sel.dataset.sig = sig;
+  }
+  if(!S.connected && S.host && sel.value !== "__custom__" && hosts.includes(S.host)) sel.value = S.host;
+  $("hostCustomRow").style.display = sel.value === "__custom__" ? "" : "none";
+}
+function selectedHost(){
+  return $("host").value === "__custom__" ? $("hostCustom").value.trim() : $("host").value;
+}
+function render(){
+  const st = S.state || {};
+  const vals = st.values || {};
+  $("subTitle").textContent = `${S.profile||"REALTEK"} · ${S.host||"-"}:${S.device_port||23} · 产测半自动 / 按钮审核`;
+  const cb = $("connBadge");
+  cb.textContent = S.connected ? "● 已连接 uid=0(root)" : "● 未连接";
+  cb.className = "badge " + (S.connected ? "on" : "off");
+  const gb = $("gateBadge");
+  gb.textContent = S.pending ? "⏳ 待人工审核" : "按钮审核";
+  gb.className = "badge gate " + (S.pending ? "hot" : "");
+  $("btnConnectTop").textContent = S.connected ? "断开设备" : "连接设备";
+  $("loginForm").style.display = S.connected ? "none" : "";
+  $("connectedBox").style.display = S.connected ? "" : "none";
+  $("connectedInfo").textContent = S.connected
+    ? `已连接 ${S.host}:${S.device_port||23} · 换设备请点下方按钮断开` : "—";
+  $("connStatus").className = S.connecting ? "notice show" : "notice";
+  $("connStatus").textContent = S.connecting
+    ? "⏳ 正在连接并采集设备状态，请稍候（约 5–15 秒，不要重复点击）…" : "";
+  $("btnConnect").disabled = !!S.connecting;
+  $("btnConnect").textContent = S.connecting ? "连接中…" : "连接并采集状态";
+  renderHosts();
+  $("autoRefresh").checked = !!S.auto_refresh;
+  $("footAt").textContent = S.at || "—";
+  renderCredentials();
+  syncFormDefaults();
+
+  const online = !!st.online;
+  const strip = $("linkStrip");
+  strip.className = "link-strip " + (online ? "on" : "off");
+  strip.textContent = online
+    ? `● ONLINE · ${S.host}:${S.device_port||23} · ${st.privilege||"权限未知"} · 最近采集 ${S.at||"-"}`
+    : `● OFFLINE · ${S.host||"未选择设备"}:${S.device_port||23} · 请在上方连接设备`;
+
+  setMetrics(
+    metric("链路", online ? "ONLINE" : "OFFLINE") +
+    metric("权限", st.privilege || "-") +
+    metric("uptime (s)", st.uptime || "-") +
+    metric("HW_HWVER", vals.HW_HWVER || "-") +
+    metric("get_def", st.get_def || "-") +
+    metric("LAN_IP_ADDR", vals.LAN_IP_ADDR || "-") +
+    metric("LAN_DHCP", vals.LAN_DHCP || "-") +
+    metric("WAN_MODE", vals.WAN_MODE || "-"));
+  $("prodGuard").className = S.connected ? "guard" : "guard show";
+  renderProduction();
+  renderFunctional();
+  if(S.pending) openApproval(S.pending, true);
+}
+function showModal({title, sub, rows, commands, onConfirm, confirmText, danger}){
+  $("mTitle").textContent = title;
+  $("mSub").textContent = sub || "";
+  $("modalBox").className = "modal-box" + (danger ? " danger" : "");
+  $("mAlert").className = "m-alert" + (danger ? " show" : "");
+  $("mAlert").textContent = danger
+    ? "此操作会清空设备当前配置区并重启设备，管理 IP / 登录凭据可能恢复为出厂值。请确认已完成产测写入并保存基线；重启后需手动重连复核。取消不会下发任何命令。"
+    : "";
+  $("mHint").textContent = danger
+    ? "点「确认恢复出厂」即下发并重启；点「取消」不下发任何命令。挂起 120 秒后自动失效。"
+    : `点「${confirmText || "批准写入"}」即下发，点「取消」不下发任何命令；挂起 120 秒后自动失效。`;
+  $("mTable").innerHTML = Object.entries(rows||{}).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("");
+  $("mHashBox").style.display = "none";
+  const list = commands || [];
+  $("mCmdWrap").style.display = list.length ? "" : "none";
+  $("mCmdRows").innerHTML = list.map(c=>`<tr><td>${esc(c.field)}</td><td class="wrap">${esc(c.command)}</td><td>${esc(c.target)}</td></tr>`).join("");
+  $("mConfirm").textContent = confirmText || "批准写入";
+  $("mConfirm").className = danger ? "dangerbtn" : "warnbtn";
+  modalHandler = onConfirm;
+  $("modal").classList.add("show");
+}
+function closeModal(){ $("modal").classList.remove("show"); modalHandler = null; }
+function openApproval(p){
+  if($("modal").classList.contains("show")) return;
+  const hash = p.hash || "";
+  const kind = p.kind || p.mode || "write";
+  const danger = kind === "factory_reset";
+  const titles = {rollback:"产测回滚审核", production:"产测写入审核",
+                  factory_reset:"⚠ 恢复出厂审核（设备会重启 / 可能换 IP）",
+                  functional:"功能测试动作审核", write:"写入审核"};
+  showModal({
+    title: titles[kind] || titles.write,
+    sub: p.action || "动作已挂起，等待人工按钮审核",
+    rows: p.preview || {},
+    commands: p.commands || [],
+    confirmText: kind === "rollback" ? "批准回滚"
+                 : (danger ? "确认恢复出厂"
+                    : (kind === "functional" ? "批准执行测试" : "批准写入")),
+    danger,
+    onConfirm: async ()=>{
+      const r = await api("/api/approve", {hash});
+      if(r && r.ok) closeModal();
+      else appendLog("[前端] 审核未通过，动作仍挂起（未下发写入）", "err");
+    }
+  });
+  $("mHashBox").style.display = "";
+  $("mHash").textContent = hash;
+}
+function updateSteps(plan, pend, result, note){
+  let cur = 1;
+  if(plan) cur = 2;
+  if(plan && pend.kind === "production") cur = 2;
+  if(result) cur = 3;
+  if(note || pend.kind === "factory_reset" || pend.kind === "rollback") cur = 4;
+  document.querySelectorAll("#prodSteps .step").forEach(el=>{
+    const n = Number(el.dataset.step);
+    el.className = "step" + (n < cur ? " done" : (n === cur ? " active" : ""));
+    el.querySelector("i").textContent = n < cur ? "✓" : String(n);
+  });
+}
+function renderProduction(){
+  const p = S.production || {};
+  const sel = $("prodProfile");
+  if(!sel.options.length){
+    sel.innerHTML = (p.profiles||[]).map(x=>`<option value="${esc(x.code)}">${esc(x.code)} · ${esc(x.name)}</option>`).join("");
+  }
+  if(p.selected && !profileTouched && sel.value !== p.selected) sel.value = p.selected;
+  $("btnProdRollback").disabled = !p.rollback_available;
+  // 恢复出厂随时可按：不再要求先完成产测写入，门控只在审核弹窗内。
+  $("btnFactoryReset").disabled = false;
+  const plan = p.plan, pend = S.pending || {}, result = p.result;
+  $("prodNote").textContent = (plan
+    ? `已生成 ${plan.commands.length} 条 ${plan.profile} 命令 · ` +
+      (pend.kind === "production" ? "等待按钮审核" : "可复核结果 / 回滚 / 恢复出厂")
+    : "5G 由 2.4G 自动带出 -5G（定制可手改）；型号、厂商 ID 手填；账号口令已预填常用值；WPA / 版本不下发。")
+    + (p.factory_reset_note ? " · " + p.factory_reset_note : "");
+  updateSteps(plan, pend, result, p.factory_reset_note);
+  const r = result, box = $("prodResult");
+  if(!r){ box.classList.remove("show"); return; }
+  box.classList.add("show");
+  const label = {PASS:"写入完成，回读全部通过", FAIL:"存在回读不一致",
+                 BLOCKED:"未连接或资料未验证", ROLLED_BACK:"已按基线回滚"}[r.verdict] || r.verdict;
+  $("prodVerdict").textContent = label;
+  $("prodVerdict").className = r.verdict === "PASS" ? "st-pass" : (r.verdict === "FAIL" ? "st-fail" : "st-wait");
+  $("prodSummary").textContent = `${r.passed||0}/${r.total||0} 条通过 · ${r.profile||""} ${r.at||""}${r.note ? " · " + r.note : ""}`;
+  $("prodRows").innerHTML = (r.rows||[]).map(row=>{
+    const cls = row.status === "PASS" ? "st-pass" : (["FAIL","ERROR"].includes(row.status) ? "st-fail" : "st-wait");
+    return `<tr><td>${esc(row.field)}</td><td class="wrap">${esc(row.command)}</td><td>${esc(row.expected)}</td><td>${esc(row.observed)}</td><td class="${cls}">${esc(row.status)}</td></tr>`;
+  }).join("");
+}
+
+function ftCode(){ return $("prodProfile").value || "REALTEK"; }
+function renderFunctional(){
+  const f = S.functional;
+  if(!f || !f.catalog) return;
+  const code = ftCode();
+  const info = f.catalog[code] || f.catalog.REALTEK;
+  if(!info) return;
+  $("ftProfileName").textContent = `${code} · ${info.name}`;
+  const verdicts = f.verdicts || {}, last = f.last || {};
+  $("funcGrid").innerHTML = info.tests.map(t=>{
+    const slot = `${code}:${t.key}`;
+    const v = verdicts[slot] || {}, status = v.verdict || "";
+    const cls = status === "PASS" ? "pass" : (status === "FAIL" ? "fail" : "");
+    const badge = status === "PASS" ? `PASS · ${v.at||""}${v.by === "MACHINE" ? " 自动" : ""}`
+                : status === "FAIL" ? `FAIL · ${v.at||""}`
+                : (last[slot] ? "已下发 · 待确认" : "未测");
+    const badgeCls = status === "PASS" ? "pass" : (status === "FAIL" ? "fail" : (last[slot] ? "wait" : ""));
+    const start = (t.start||[]).map(c=>esc(c)).join("\n") || "（资料未提供）";
+    const stop = (t.stop||[]).map(c=>esc(c)).join("\n");
+    return `<div class="ftest ${cls}" data-code="${esc(code)}" data-key="${esc(t.key)}">
+      <div class="ftest-head"><b>${esc(t.label)}</b><span class="ft-badge ${badgeCls}">${esc(badge)}</span></div>
+      <code>开始：${start}</code>
+      ${stop ? `<code>结束：${stop}</code>` : ""}
+      <div class="sig">${esc(t.signal||"")}</div>
+      <div class="src">资料：${esc(t.source||"-")} · ${t.mode === "MACHINE" ? "回显自动判定" : "人工确认"}</div>
+      ${last[slot] ? `<div class="last">最近：${esc(last[slot])}</div>` : ""}
+      <div class="ftest-btns">
+        <button data-act="start" ${(t.start||[]).length ? "" : "disabled"}>开始测试</button>
+        <button data-act="stop" class="outline" ${stop ? "" : "disabled"}>结束 / 复位</button>
+        <button data-act="PASS" class="outline">通过</button>
+        <button data-act="FAIL" class="ghost">不通过</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+$("funcGrid").addEventListener("click", e=>{
+  const btn = e.target.closest("button[data-act]");
+  if(!btn || btn.disabled) return;
+  const box = btn.closest(".ftest");
+  const code = box.dataset.code, key = box.dataset.key, act = btn.dataset.act;
+  const call = (act === "start" || act === "stop")
+    ? api("/api/functional/run", {code, key, phase:act})
+    : api("/api/functional/verdict", {code, key, verdict:act});
+  call.catch(err=>appendLog("[前端] " + err.message, "err"));
+});
+$("prodProfile").addEventListener("change", ()=>{ profileTouched = true; renderFunctional(); });
+$("optReveal").addEventListener("change", ()=>{
+  $("revealNote").style.display = $("optReveal").checked ? "" : "none";
+});
+
+let cmdHistory = [], cmdIndex = -1, cmdBusy = false, cmdTimer = null;
+function unlockCmd(msg){
+  cmdBusy = false;
+  $("btnRun").disabled = false; $("btnRun").textContent = "执行";
+  if(cmdTimer){ clearTimeout(cmdTimer); cmdTimer = null; }
+  setCmdState(msg || "就绪", /完成/.test(msg || "") ? "ok" : (/失败|超时/.test(msg || "") ? "bad" : ""));
+}
+function run(line){
+  line = String(line || "").trim();
+  if(!line) return;
+  if(cmdBusy){ appendLog("⏳ 上一条命令仍在执行（设备动作串行），请稍候", "warn"); return; }
+  const rid = "c" + Date.now() + Math.floor(Math.random()*1000);
+  cmdHistory.push(line); cmdIndex = cmdHistory.length;
+  appendLog("$ " + line);
+  appendLog("⏳ 已下发，等待设备回显…", "warn");
+  cmdBusy = true; $("btnRun").disabled = true; $("btnRun").textContent = "执行中…";
+  setCmdState("执行中 · " + line, "run");
+  cmdTimer = setTimeout(()=>{
+    if(cmdBusy){
+      appendLog("⚠ 命令超过 90 秒未返回，已解除按钮锁定（后台任务可能仍在执行）", "warn");
+      unlockCmd("超时解锁");
+    }
+  }, 90000);
+  api("/api/command", {line, rid, reveal:$("optReveal").checked}).catch(e=>{
+    appendLog("[前端] " + e.message, "err"); unlockCmd("下发失败");
+  });
+  $("cmdInput").value = "";
+}
+const chips = ["flash get CONFIG_NAME", "cat /etc/version",
+               "flash get SUPER_NAME", "flash get SUPER_PASSWORD"];
+$("chips").insertAdjacentHTML("beforeend",
+  chips.map(c=>`<span class="chip" data-c="${esc(c)}">${esc(c)}</span>`).join(""));
+$("chips").addEventListener("click", e=>{ if(e.target.dataset.c) run(e.target.dataset.c); });
+$("btnRun").onclick = ()=>run($("cmdInput").value);
+$("btnClearLog").onclick = ()=>{ $("log").innerHTML = ""; setCmdState("日志已清空", ""); };
+$("btnCopyLog").onclick = async ()=>{
+  const text = $("log").innerText;
+  try{ await navigator.clipboard.writeText(text); setCmdState("已复制 " + text.split("\n").length + " 行", "ok"); }
+  catch(e){ setCmdState("复制失败（请手动选中日志）", "bad"); }
+};
+$("cmdInput").addEventListener("keydown", e=>{
+  if(e.key === "Enter"){ run($("cmdInput").value); e.preventDefault(); }
+  else if(e.key === "ArrowUp"){
+    if(cmdHistory.length && cmdIndex > 0){ cmdIndex--; $("cmdInput").value = cmdHistory[cmdIndex]; }
+    e.preventDefault();
+  }
+  else if(e.key === "ArrowDown"){
+    if(cmdHistory.length && cmdIndex < cmdHistory.length - 1){ cmdIndex++; $("cmdInput").value = cmdHistory[cmdIndex]; }
+    else { cmdIndex = cmdHistory.length; $("cmdInput").value = ""; }
+    e.preventDefault();
+  }
+});
+$("btnRefresh").onclick = ()=>{ appendLog("$ status"); api("/api/refresh").catch(e=>appendLog(e.message,"err")); };
+$("host").onchange = ()=>{
+  const custom = $("host").value === "__custom__";
+  $("hostCustomRow").style.display = custom ? "" : "none";
+  if(custom) $("hostCustom").focus();
+};
+function doConnect(){
+  const u = $("user").value.trim(), p = $("password").value.trim();
+  if((!u || !p) && !(S.credentials || {}).saved){
+    const err = $("loginError");
+    err.textContent = "请先填写 telnet 账号与口令（两栏填同一组凭据），再点连接。";
+    err.style.display = "block";
+    if($("loginCard").scrollIntoView) $("loginCard").scrollIntoView({behavior:"smooth",block:"center"});
+    $("user").focus();
+    return;
+  }
+  $("loginError").style.display="none";
+  $("btnConnect").disabled = true;
+  $("btnConnect").textContent = "连接中…";
+  $("connStatus").className = "notice show";
+  $("connStatus").textContent = "⏳ 正在连接并采集设备状态，请稍候（约 5–15 秒，不要重复点击）…";
+  api("/api/connect", {host:selectedHost(), user:u, password:p,
+                       remember:$("remember").checked})
+    .catch(e=>{
+      appendLog("[前端] " + e.message, "err");
+      $("btnConnect").disabled = false; $("btnConnect").textContent = "连接并采集状态";
+      $("connStatus").className = "notice";
+    });
+}
+$("btnConnect").onclick = doConnect;
+$("btnConnectTop").onclick = ()=>{ if(S.connected) api("/api/disconnect"); else doConnect(); };
+$("btnDisconnect").onclick = ()=>api("/api/disconnect");
+$("btnForget").onclick = ()=>api("/api/forget").then(()=>{
+  $("user").value = ""; $("password").value = "";
+  $("password").placeholder = "telnet 口令";
+  toast("已清除记住的凭据");
+}).catch(e=>appendLog("[前端] " + e.message,"err"));
+$("btnShutdown").onclick = ()=>{ if(confirm("退出工作台并关闭本地服务？")){ api("/api/shutdown").finally(()=>window.close()); } };
+$("autoRefresh").onchange = e=>api("/api/auto", {enabled:e.target.checked});
+
+const REQUIRED = [
+  {id:"prodCustomer", name:"客户代码"}, {id:"prodSn", name:"SN"}, {id:"prodMac", name:"MAC"},
+  {id:"prodSsid", name:"SSID 2.4G"}, {id:"prodSsid5g", name:"SSID 5G"},
+  {id:"prodVendor", name:"厂商 ID"}, {id:"prodModel", name:"型号"}
+];
+REQUIRED.forEach(x=>$(x.id).addEventListener("input", ()=>$(x.id).classList.remove("missing")));
+$("prodSsid5g").addEventListener("input", e=>{ ssid5gTouched = !!e.target.value.trim(); });
+$("prodSsid").addEventListener("input", ()=>{
+  if(ssid5gTouched) return;
+  const v = $("prodSsid").value.trim();
+  $("prodSsid5g").value = v ? v + "-5G" : "";
+  $("prodSsid5g").classList.remove("missing");
+});
+$("btnSaveDefaults").onclick = async ()=>{
+  const body = {};
+  Object.entries(FORM_FIELDS).forEach(([k,id])=>{ body[k] = $(id).value.trim(); });
+  try{
+    const r = await api("/api/form-defaults", body);
+    S.form_defaults = r.form_defaults || body;
+    syncFormDefaults(S.form_defaults, true);
+    toast("已记住常用值，下次打开自动带入");
+  }catch(e){ appendLog("[前端] " + e.message, "err"); }
+};
+$("btnResetDefaults").onclick = async ()=>{
+  try{
+    const r = await api("/api/form-defaults", {reset:true});
+    S.form_defaults = r.form_defaults || {};
+    syncFormDefaults(S.form_defaults, true);
+    toast("已恢复出厂常用值");
+  }catch(e){ appendLog("[前端] " + e.message, "err"); }
+};
+function showProdError(text){
+  $("prodError").textContent = text; $("prodError").style.display = "block";
+}
+function validateForm(){
+  const missing = REQUIRED.filter(x=>!$(x.id).value.trim());
+  REQUIRED.forEach(x=>$(x.id).classList.toggle("missing", !$(x.id).value.trim()));
+  if(missing.length){
+    showProdError("还有 " + missing.length + " 项必填未填：" + missing.map(x=>x.name).join("、") + "。填完再点「生成写入计划并送审」。");
+    $(missing[0].id).focus();
+    return false;
+  }
+  const pairs = [["prodWebUser","prodWebPass","普通"],["prodAdminUser","prodAdminPass","超级"]];
+  for(const [u, p, name] of pairs){
+    const a = $(u).value.trim(), b = $(p).value.trim();
+    if(Boolean(a) !== Boolean(b)){
+      $(a ? p : u).classList.add("missing");
+      showProdError(name + "用户名与口令必须成对填写；如需保持设备现值，请两栏都留空。");
+      $(a ? p : u).focus();
+      return false;
+    }
+  }
+  $("prodError").style.display = "none";
+  return true;
+}
+$("btnProdPrepare").onclick = async ()=>{
+  if(!validateForm()) return;
+  const body = {
+    profile:$("prodProfile").value, sn:$("prodSn").value.trim(), mac:$("prodMac").value.trim(),
+    ssid:$("prodSsid").value.trim(), ssid_5g:$("prodSsid5g").value.trim(),
+    vendor_id:$("prodVendor").value.trim(), customer_code:$("prodCustomer").value.trim(),
+    model:$("prodModel").value.trim(),
+    web_user:$("prodWebUser").value.trim(), web_password:$("prodWebPass").value.trim(),
+    admin_user:$("prodAdminUser").value.trim(), admin_password:$("prodAdminPass").value.trim()
+  };
+  try{ await api("/api/production/prepare", body); }
+  catch(e){ appendLog("[前端] " + e.message, "err"); }
+};
+$("btnFactoryReset").onclick = ()=>api("/api/production/factory-reset",
+  {reboot:!$("prodSkipReboot").checked, profile:$("prodProfile").value})
+  .catch(e=>appendLog("[前端] " + e.message,"err"));
+$("btnProdRollback").onclick = ()=>api("/api/production/rollback").catch(e=>appendLog("[前端] " + e.message,"err"));
+$("btnProdClear").onclick = ()=>{
+  ["prodSn","prodMac","prodSsid","prodSsid5g","prodVendor","prodCustomer","prodModel",
+   "prodWebUser","prodWebPass","prodAdminUser","prodAdminPass"]
+    .forEach(id=>{ $(id).value = ""; $(id).classList.remove("missing"); });
+  ssid5gTouched = false;
+  $("prodError").style.display = "none";
+  syncFormDefaults(S.form_defaults, true);
+  api("/api/production/clear").catch(e=>appendLog("[前端] " + e.message,"err"));
+};
+$("mConfirm").onclick = async ()=>{ if(modalHandler){ try{ await modalHandler(); }catch(e){ appendLog("[前端] " + e.message, "err"); } } };
+$("mCancel").onclick = ()=>{ api("/api/cancel"); closeModal(); };
+document.addEventListener("keydown", e=>{
+  if(e.key === "Escape" && $("modal").classList.contains("show")){
+    api("/api/cancel").catch(()=>{});
+    closeModal();
+  }
+});
+
+const es = new EventSource("/api/events?token=" + encodeURIComponent(TOKEN));
+es.onmessage = (e)=>{
+  let ev; try{ ev = JSON.parse(e.data); }catch(_){ return; }
+  if(ev.type === "log") appendLog(ev.text);
+  else if(ev.type === "state"){ S = ev; render(); }
+  else if(ev.type === "command_state"){
+    if(ev.status === "queued"){
+      appendLog("⏳ 命令已排队，等待当前设备动作完成…", "warn");
+      setCmdState("已排队 · " + ev.line, "run");
+    }
+    else if(ev.status === "running"){
+      appendLog("⏳ 正在设备执行：" + ev.line, "warn");
+      setCmdState("执行中 · " + ev.line, "run");
+    }
+    else if(ev.status === "done"){
+      appendLog(`✓ 执行完成 · 耗时 ${ev.elapsed}s · 输出 ${ev.output_lines} 行`, "ok");
+      unlockCmd(`完成 · ${ev.elapsed}s · ${ev.output_lines} 行输出`);
+    }
+  }
+  else if(ev.type === "approval_required") openApproval(ev, false);
+  else if(ev.type === "approval_cleared") closeModal();
+  else if(ev.type === "hello") appendLog("已连接本地工作台服务，等待设备状态…", "ok");
+};
+es.onerror = ()=>appendLog("[前端] 实时通道断开，正在自动重连…", "err");
+playEntry();
+loadState();
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "source_file": "4c10ba0c-7b1f-4c8c-b8a9-7b62422f1651.txt",
+  "source_sha256": "5189823eb28030e943182437e0e04ff4345e1b7bf1b1c9631418f0253b4eb7a4",
+  "parser_version": 1,
+  "parsed": {
+    "type": "olt_cli",
+    "onts": [
+      {
+        "fsp": "0/2/10",
+        "ont_id": "36",
+        "run_state": "offline",
+        "config_state": "initial",
+        "match_state": "initial",
+        "sn": "48575443DD91BBBB",
+        "authentic_type": "SN-auth",
+        "last_down_cause": "LOSi/LOBi",
+        "last_up_time": "2025-04-25 11:55:00-03:00"
+      }
+    ]
+  },
+  "checks": {
+    "ont_online": false
+  }
+}

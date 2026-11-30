@@ -1,0 +1,46 @@
+Fast Setting
+Status
+WAN
+LAN
+WLAN
+Services
+VoIP
+Advance
+Diagnostics
+Admin
+Statistics
+Status
+Device
+WAN
+LAN
+IPv6
+PON
+CATV
+TR069
+WLAN
+2.4G
+5G
+VoIP
+Register Status
+Call History
+
+PON Status
+
+This page shows the current system status of PON.
+
+PON Status
+
+Temperature	40.328125 C
+Voltage	3.307200 V
+Tx Power	2.488809 dBm
+Rx Power	-6.619421 dBm
+Bias Current	13.500000 mA
+
+GPON Status
+
+ONU State	O5
+ONU ID	48
+LOID Status	LOID Error
+  
+
+

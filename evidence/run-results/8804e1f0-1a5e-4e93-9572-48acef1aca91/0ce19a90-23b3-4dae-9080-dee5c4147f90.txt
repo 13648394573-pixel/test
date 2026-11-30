@@ -1,0 +1,45 @@
+Fast Setting
+Status
+WAN
+LAN
+WLAN
+Services
+VoIP
+Advance
+Diagnostics
+Admin
+Statistics
+Diagnostics
+Ping
+Ping6
+Tracert
+Tracert6
+
+Ping Diagnostics
+
+This page is used to send ICMP ECHO_REQUEST packets to network host. The diagnostic result will then be displayed.
+
+Host Address:	
+WAN Interface:	
+Any
+nas0_0
+ppp0
+
+
+
+
+
+
+PING www.baidu.com (183.2.172.177): 56 data bytes
+64 bytes from 183.2.172.177: seq=0 ttl=51 time=10.935 ms
+64 bytes from 183.2.172.177: seq=1 ttl=51 time=16.779 ms
+64 bytes from 183.2.172.177: seq=2 ttl=51 time=10.234 ms
+64 bytes from 183.2.172.177: seq=3 ttl=51 time=10.078 ms
+
+--- www.baidu.com ping statistics ---
+4 packets transmitted, 4 packets received, 0% packet loss
+round-trip min/avg/max = 10.078/12.006/16.779 ms
+
+
+
+

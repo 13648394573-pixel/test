@@ -1,0 +1,87 @@
+display ont wan-info 10 48 
+{ <cr>||<K> }: 
+
+  Command:
+          display ont wan-info 10 48
+  ---------------------------------------------------------------------
+  F/S/P                      : 0/2/10
+  ONT ID                     : 48    
+  ---------------------------------------------------------------------
+  Index                      : 1
+  Name                       : nas0_0
+  Service type               : Internet
+  Connection type            : IP routed
+  IPv4 Connection status     : Connected
+  IPv4 access type           : DHCP
+  IPv4 address               : 192.168.87.7
+  Subnet mask                : 255.255.255.0
+  Default gateway            : 192.168.87.1
+  Primary DNS                : -
+  Secondary DNS              : -
+  Manage VLAN                : 1000
+  Manage priority            : 0
+  Multicast VLAN             : 0
+  NAT switch                 : Disable
+  Option60                   : No
+  Switch                     : Enable
+  MAC address                : 60D2-DD91-BDB7
+  Priority policy            : Specified
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  L2 encap-type              : IPoE
+  IPv4 switch                : Enable
+  IPv6 switch                : Disable
+  Prefix                     : -
+  Prefix access mode         : None
+  Prefix preferred time      : -
+  Prefix valid time          : -
+  IPv6 Connection status     : Disconnected
+  IPv6 address               : -
+  IPv6 Primary DNS           : -
+  IPv6 Secondary DNS         : -
+  IPv6 Multicast VLAN        : 0
+  IPv6 address status        : Invalid
+  IPv6 address access mode   : None
+  IPv6 address preferred time: -
+  IPv6 address valid time    : -
+  DS-Lite Mode               : Off
+  DS-Lite peer address       : -
+  ---------------------------------------------------------------------
+  Index                      : 2
+  Name                       : nas0_1
+  Service type               : Tr069
+  Connection type            : IP routed
+  IPv4 Connection status     : Connected
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  IPv4 access type           : PPPoE
+  IPv4 address               : 10.11.20.214
+  Subnet mask                : 255.255.255.255
+  Default gateway            : 10.11.20.1
+  Primary DNS                : -
+  Secondary DNS              : -
+  Manage VLAN                : 1000
+  Manage priority            : 5
+  Multicast VLAN             : 0
+  NAT switch                 : Disable
+  Option60                   : No
+  Switch                     : Enable
+  MAC address                : 60D2-DD91-BDB8
+  Priority policy            : Specified
+  L2 encap-type              : PPPoE
+  IPv4 switch                : Enable
+  IPv6 switch                : Disable
+  Prefix                     : -
+  Prefix access mode         : None
+  Prefix preferred time      : -
+  Prefix valid time          : -
+  IPv6 Connection status     : Disconnected
+  IPv6 address               : -
+  IPv6 Primary DNS           : -
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  IPv6 Secondary DNS         : -
+  IPv6 Multicast VLAN        : 0
+  IPv6 address status        : Invalid
+  IPv6 address access mode   : None
+  IPv6 address preferred time: -
+  IPv6 address valid time    : -
+  DS-Lite Mode               : Off
+  DS-Lite peer address       : -
+  ---------------------------------------------------------------------
+
+MA5800-X7(config-if-gpon-0/2)#               

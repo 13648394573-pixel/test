@@ -1,0 +1,24 @@
+{
+  "source_file": "fec85013-0c45-4b93-ae4b-7b4f8ffcc279.txt",
+  "source_sha256": "780c1908f82a6a6dd3f04b0ebe8dfd88b2a50ae7256e66c6275685f488aa3db2",
+  "parser_version": 1,
+  "parsed": {
+    "type": "olt_cli",
+    "onts": [
+      {
+        "fsp": "0/2/10",
+        "ont_id": "48",
+        "run_state": "online",
+        "config_state": "failed",
+        "match_state": "match",
+        "sn": "58504F4EDD91BDB6",
+        "authentic_type": "SN-auth",
+        "last_down_cause": "-",
+        "last_up_time": "2025-05-06 08:12:38-03:00"
+      }
+    ]
+  },
+  "checks": {
+    "ont_online": true
+  }
+}

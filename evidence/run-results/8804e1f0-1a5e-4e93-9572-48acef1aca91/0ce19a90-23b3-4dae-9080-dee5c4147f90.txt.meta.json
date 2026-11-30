@@ -1,0 +1,18 @@
+{
+  "source_file": "0ce19a90-23b3-4dae-9080-dee5c4147f90.txt",
+  "source_sha256": "df5db980c4fb5bc1ca35d3021709467b2bbcea2ab2e257d26c309dc6932ab95c",
+  "parser_version": 1,
+  "parsed": {
+    "type": "ping_diag",
+    "packets_transmitted": 4,
+    "packets_received": 4,
+    "packet_loss_percent": 0,
+    "rtt_min_ms": 10.078,
+    "rtt_avg_ms": 12.006,
+    "rtt_max_ms": 16.779
+  },
+  "checks": {
+    "no_packet_loss": true,
+    "avg_rtt_below_100ms": true
+  }
+}

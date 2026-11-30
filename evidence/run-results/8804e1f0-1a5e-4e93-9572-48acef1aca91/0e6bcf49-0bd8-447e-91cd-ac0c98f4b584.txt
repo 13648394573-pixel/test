@@ -1,0 +1,45 @@
+Fast Setting
+Status
+WAN
+LAN
+WLAN
+Services
+VoIP
+Advance
+Diagnostics
+Admin
+Statistics
+Status
+Device
+WAN
+LAN
+IPv6
+PON
+CATV
+TR069
+WLAN
+2.4G
+5G
+VoIP
+Register Status
+Call History
+
+WAN connections Status
+
+This page show the wan infomation of Wan connections
+
+IPv4 WAN Configuration
+
+Interface	VLAN ID	MAC	Connection Type	Protocol	IP Address	Gateway	Lease Time	Status
+ppp0_nas0_1	1000	60:d2:dd:91:bd:b8	TR069	PPPoE	10.11.20.214	10.11.20.1		up 00:03:35 / 00:03:35 
+nas0_0	1000	60:d2:dd:91:bd:b7	INTERNET	IPoE	192.168.87.7	192.168.87.1	6937 sec	up
+  
+
+
+
+IPv6 WAN Configuration
+
+Interface	VLAN ID	MAC	Connection Type	Protocol	IP Address	Lease Time	Status
+
+
+  

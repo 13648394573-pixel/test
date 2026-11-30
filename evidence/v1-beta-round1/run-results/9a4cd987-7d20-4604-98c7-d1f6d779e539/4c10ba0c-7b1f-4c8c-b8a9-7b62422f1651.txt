@@ -1,0 +1,203 @@
+display ont info by-sn 48575443DD91BBBB 
+{ <cr>||<K> }: 
+
+  Command:
+          display ont info by-sn 48575443DD91BBBB
+  -----------------------------------------------------------------------------
+  F/S/P                   : 0/2/10
+  ONT-ID                  : 36
+  Control flag            : active
+  Run state               : offline
+  Config state            : initial
+  Match state             : initial
+  DBA type                : SR
+  ONT distance(m)         : -
+  ONT last distance(m)    : 85
+  ONT battery state       : -
+  ONT power type          : -
+  Memory occupation       : -
+  CPU occupation          : -
+  Temperature             : -
+  Authentic type          : SN-auth
+  SN                      : 48575443DD91BBBB (HWTC-DD91BBBB)
+  Management mode         : OMCI
+  Software work mode      : normal
+  Isolation state         : normal
+  ONT IP 0 address/mask   : -
+  ONT IP 1 address/mask   : -
+  Description             : ONT_NO_DESCRIPTION
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  Last down cause         : LOSi/LOBi
+  Last up time            : 2025-04-25 11:55:00-03:00
+  Last down time          : 2025-04-25 13:56:28-03:00
+  Last dying gasp time    : -
+  ONT online duration     : -
+  ONT system up duration  : -
+  Type C support          : Not support
+  Interoperability-mode   : Unknown
+  Power reduction status  : -
+  ONT NNI type            : auto
+  ONT actual NNI type     : -
+  Last ONT actual NNI type: 10G/2.5G
+  FEC upstream state      : enable
+  VS-ID                   : 0
+  VS name                 : admin-vs
+  Global ONT-ID           : 36
+  -----------------------------------------------------------------------------
+  VoIP configure method   : Default
+  -----------------------------------------------------------------------------
+  Line profile ID      : 10
+  Line profile name    : BT-GPON
+  -----------------------------------------------------------------------------
+  FEC upstream switch :Disable 
+  OMCC encrypt switch :On
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  Qos mode            :PQ
+  Mapping mode        :VLAN
+  TR069 management    :Enable
+  TR069 IP index      :0
+  ------------------------------------------------------------------------------
+  Notes: * indicates Discrete TCONT(TCONT Unbound)
+  ------------------------------------------------------------------------------
+  <T-CONT   0>          DBA Profile-ID:1
+  <T-CONT   1>          DBA Profile-ID:10
+   <Gem Index 1>
+   --------------------------------------------------------------------
+   |Serv-Type:ETH |Encrypt:on  |Cascade:off |GEM-CAR:-            |
+   |Upstream-priority-queue:0  |Downstream-priority-queue:-       |
+   --------------------------------------------------------------------
+    Mapping VLAN  Priority Port    Port  Bundle  Flow  Transparent
+    index                  type    ID    ID      CAR   
+   --------------------------------------------------------------------
+    0       199   -        -       -     -       -     -          
+    1       200   -        -       -     -       -     -          
+    2       300   -        -       -     -       -     -          
+    3       1000  -        -       -     -       -     -          
+    4       6     -        -       -     -       -     -          
+    5       10    -        -       -     -       -     -          
+    6       100   -        -       -     -       -     -          
+---- More ( Press 'Q' to break ) ----[37D                                     [37D    7       81    -        -       -     -       -     -          
+   --------------------------------------------------------------------
+  ------------------------------------------------------------------------------
+  Notes: Run the display traffic table ip command to query 
+         traffic table configuration
+  -----------------------------------------------------------------------------
+  Service profile ID   : 10
+  Service profile name : BT-GPON
+  -----------------------------------------------------------------------------
+  Port-type     Port-number     Max-adaptive-number
+  -----------------------------------------------------------------------------
+  POTS          adaptive        32
+  ETH           adaptive        8
+  VDSL          0               -
+  TDM           0               -
+  MOCA          0               -
+  CATV          1               -
+  -----------------------------------------------------------------------------
+  TDM port type                     : E1
+  TDM service type                  : TDMoGem
+  MAC learning function switch      : Enable
+  ONT transparent function switch   : Disable
+  Ring check switch                 : Disable
+  Ring port auto-shutdown           : Enable
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  Ring detect frequency             : 8 (pps)
+  Ring resume interval              : 300 (s)
+  Multicast forward mode            : Unconcern
+  Multicast forward VLAN            : -
+  Multicast mode                    : IGMP-Snooping
+  Upstream IGMP packet forward mode : Unconcern
+  Upstream IGMP packet forward VLAN : -
+  Upstream IGMP packet priority     : -
+  Native VLAN option                : Concern
+  Upstream PQ color policy          : -
+  Downstream PQ color policy        : -
+  Monitor link                      : Unconcern
+  MTU(byte)                         : Unconcern
+  -----------------------------------------------------------------------------
+  Port-type Port-ID QinQmode  PriorityPolicy Inbound     Outbound
+  -----------------------------------------------------------------------------
+  ETH       1       unconcern unconcern      unconcern   unconcern
+  ETH       2       unconcern unconcern      unconcern   unconcern
+  ETH       3       unconcern unconcern      unconcern   unconcern
+  ETH       4       unconcern unconcern      unconcern   unconcern
+  ETH       5       unconcern unconcern      unconcern   unconcern
+  ETH       6       unconcern unconcern      unconcern   unconcern
+  ETH       7       unconcern unconcern      unconcern   unconcern
+  ETH       8       unconcern unconcern      unconcern   unconcern
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  IPHOST    1       unconcern unconcern      unconcern   unconcern
+  -----------------------------------------------------------------------------
+  Notes: * indicates the discretely configured traffic profile,
+         run the display traffic table ip command to query
+         traffic table configuration.
+  -----------------------------------------------------------------------------
+  Port-type Port-ID  DownstreamMode  MismatchPolicy
+  -----------------------------------------------------------------------------
+  ETH             1  operation       discard       
+  ETH             2  operation       discard       
+  ETH             3  operation       discard       
+  ETH             4  operation       discard       
+  ETH             5  operation       discard       
+  ETH             6  operation       discard       
+  ETH             7  operation       discard       
+  ETH             8  operation       discard       
+  -----------------------------------------------------------------------------
+  Port-type Port-ID Dscp-mapping-table-index Classification-profile-id
+  -----------------------------------------------------------------------------
+  ETH       1       0                        -        
+  ETH       2       0                        -        
+  ETH       3       0                        -        
+  ETH       4       0                        -        
+  ETH       5       0                        -        
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  ETH       6       0                        -        
+  ETH       7       0                        -        
+  ETH       8       0                        -        
+  IPHOST    1       0                        -
+  -----------------------------------------------------------------------------
+  Port    Port   Service-type Index S-VLAN S-PRI C-VLAN C-PRI ENCAP      S-PRI
+  type    ID                                                             POLICY
+  -----------------------------------------------------------------------------
+  IPHOST  1      Translation  1     1000   -     1000   -     -          -     
+  -----------------------------------------------------------------------------
+  Notes: * indicates transparent attribute of the vlan
+  -----------------------------------------------------------------------------
+  Port-type  Port-ID    IGMP-mode         IGMP-VLAN  IGMP-PRI  Max-MAC-Count
+  -----------------------------------------------------------------------------
+  ETH              1    -                         -         -      Unlimited
+  ETH              2    -                         -         -      Unlimited
+  ETH              3    -                         -         -      Unlimited
+  ETH              4    -                         -         -      Unlimited
+  ETH              5    -                         -         -      Unlimited
+  ETH              6    -                         -         -      Unlimited
+  ETH              7    -                         -         -      Unlimited
+  ETH              8    -                         -         -      Unlimited
+  IPHOST           1    -                         -         -      Unlimited
+  -----------------------------------------------------------------------------
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  Port-type Port-ID   Traffic-suppress   Traffic-suppress   Traffic-suppress
+                      unicast(kbps)      multicast(kpbs)    broadcast(kbps)
+  -----------------------------------------------------------------------------
+  ETH             1   -                  -                  -               
+  ETH             2   -                  -                  -               
+  ETH             3   -                  -                  -               
+  ETH             4   -                  -                  -               
+  ETH             5   -                  -                  -               
+  ETH             6   -                  -                  -               
+  ETH             7   -                  -                  -               
+  ETH             8   -                  -                  -               
+  -----------------------------------------------------------------------------
+  Port-type  Port-ID  L2-isolate
+  -----------------------------------------------------------------------------
+  ETH              1  unconcern           
+  ETH              2  unconcern           
+  ETH              3  unconcern           
+  ETH              4  unconcern           
+  ETH              5  unconcern           
+  ETH              6  unconcern           
+  ETH              7  unconcern           
+  ETH              8  unconcern           
+  -----------------------------------------------------------------------------
+  Alarm policy profile ID      : 0
+---- More ( Press 'Q' to break ) ----[37D                                     [37D  Alarm policy profile name    : alarm-policy_0
+  -----------------------------------------------------------------------------
+  -----------------------------------------------------------------------------
+  The number of required ONTs     : 1
+  -----------------------------------------------------------------------------
+
+MA5800-X7#      

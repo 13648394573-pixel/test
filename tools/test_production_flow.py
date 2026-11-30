@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import queue
 import sys
 import tempfile
@@ -422,6 +423,10 @@ class TestLocalPersistence(unittest.TestCase):
         self.tmp.mkdir(parents=True, exist_ok=True)
         self.orig = (_gui._CRED_FILE, _gui._FORM_FILE,
                      _gui.save_host, _gui.connect_log)
+        self.env_names = tuple(_gui._FORM_ENV_KEYS.values())
+        self.orig_env = {name: os.environ.get(name) for name in self.env_names}
+        for name in self.env_names:
+            os.environ.pop(name, None)
         _gui._CRED_FILE = self.tmp / "credentials.json"
         _gui._FORM_FILE = self.tmp / "form-defaults.json"
         _gui.save_host = lambda host: None
@@ -430,6 +435,11 @@ class TestLocalPersistence(unittest.TestCase):
             f.unlink(missing_ok=True)
 
     def tearDown(self):
+        for name, value in self.orig_env.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
         (_gui._CRED_FILE, _gui._FORM_FILE,
          _gui.save_host, _gui.connect_log) = self.orig
         for f in (self.tmp / "credentials.json", self.tmp / "form-defaults.json"):
@@ -480,6 +490,39 @@ class TestLocalPersistence(unittest.TestCase):
         app.set_form_defaults({"web_user": "a; reboot", "web_password": "ok123"})
         self.assertEqual(app.form_defaults["web_user"], "")
         self.assertEqual(app.form_defaults["web_password"], "ok123")
+
+    def test_form_defaults_env_overrides_builtin(self):
+        os.environ.update({
+            "TW_WEB_USER": "envuser", "TW_WEB_PASSWORD": "Env!123",
+            "TW_ADMIN_USER": "envadmin", "TW_ADMIN_PASSWORD": "Env!456",
+        })
+        expected = {"web_user": "envuser", "web_password": "Env!123",
+                    "admin_user": "envadmin", "admin_password": "Env!456"}
+        self.assertEqual(_gui.builtin_form_defaults(), expected)
+        app = self._app()
+        self.assertEqual(app.form_defaults, expected)
+        app.set_form_defaults({"reset": True})
+        self.assertEqual(app.form_defaults, expected)
+
+    def test_form_defaults_env_invalid_or_blank_falls_back(self):
+        os.environ["TW_WEB_USER"] = "a; reboot"
+        os.environ["TW_ADMIN_PASSWORD"] = "   "
+        defaults = _gui.builtin_form_defaults()
+        self.assertEqual(defaults["web_user"], _gui.BUILTIN_FORM_DEFAULTS["web_user"])
+        self.assertEqual(defaults["admin_password"],
+                         _gui.BUILTIN_FORM_DEFAULTS["admin_password"])
+        self.assertEqual(defaults["web_password"],
+                         _gui.BUILTIN_FORM_DEFAULTS["web_password"])
+
+    def test_form_defaults_saved_file_wins_over_env(self):
+        os.environ["TW_WEB_USER"] = "envuser"
+        app = self._app()
+        app.set_form_defaults({"web_user": "myuser", "web_password": "P@ss!1",
+                               "admin_user": "root", "admin_password": "ok123"})
+        loaded = _gui.load_form_defaults()
+        self.assertEqual(loaded["web_user"], "myuser")
+        self.assertNotEqual(loaded["web_user"],
+                            _gui.BUILTIN_FORM_DEFAULTS["web_user"])
 
     def test_snapshot_exposes_form_defaults_but_not_telnet_password(self):
         _gui.save_credentials("supertelnet", "Secret!123")

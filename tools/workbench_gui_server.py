@@ -76,10 +76,14 @@ COMMON_HOSTS = (
     "192.168.1.1", "192.168.0.1", "192.168.1.254", "192.168.100.1", "10.0.0.1",
 )
 MAX_SAVED_HOSTS = 12
-# ONU 出厂默认 WEB 测试凭据，仅作为本机首次预填值，可在页面覆盖并记住。
+# 内置回退：仅当对应环境变量未设置或取值不合法时生效；页面仍可覆盖并记住。
 BUILTIN_FORM_DEFAULTS = {
     "web_user": "useradmin", "web_password": "123456",
     "admin_user": "admin", "admin_password": "YnQtcG9u",
+}
+_FORM_ENV_KEYS = {
+    "web_user": "TW_WEB_USER", "web_password": "TW_WEB_PASSWORD",
+    "admin_user": "TW_ADMIN_USER", "admin_password": "TW_ADMIN_PASSWORD",
 }
 _FORM_KEYS = tuple(BUILTIN_FORM_DEFAULTS)
 _FORM_SAFE = re.compile(r"[A-Za-z0-9._:%@!#*+=/?~\-]{1,64}")
@@ -186,8 +190,25 @@ def credentials_status() -> dict[str, Any]:
             "user": saved["user"]}
 
 
-def load_form_defaults() -> dict[str, str]:
+def builtin_form_defaults() -> dict[str, str]:
+    """产测默认值：环境变量优先，未设置/取值不合法时回退内置出厂值。
+
+    环境变量在进程启动时读取一次；日志只记变量名，不记取值。
+    """
     values = dict(BUILTIN_FORM_DEFAULTS)
+    for key, env_name in _FORM_ENV_KEYS.items():
+        raw = os.environ.get(env_name, "").strip()
+        if not raw:
+            continue
+        if _FORM_SAFE.fullmatch(raw):
+            values[key] = raw
+        else:
+            startup_log(f"{env_name} 取值不合法，已忽略并回退内置默认值")
+    return values
+
+
+def load_form_defaults() -> dict[str, str]:
+    values = builtin_form_defaults()
     try:
         saved = json.loads(_FORM_FILE.read_text(encoding="utf-8"))
         for key in _FORM_KEYS:
@@ -398,7 +419,7 @@ class Workbench:
     def set_form_defaults(self, values: dict[str, Any]) -> dict[str, str]:
         try:
             if values.get("reset"):
-                values = dict(BUILTIN_FORM_DEFAULTS)
+                values = builtin_form_defaults()
             self.form_defaults = save_form_defaults(values)
             log_line(self, "已记住产测常用值（仅本机用户目录）")
         except Exception as exc:

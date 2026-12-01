@@ -67,6 +67,7 @@ class FunctionalCheck:
     #: 「结束 / 复位」动作：start 与 stop 必须拆成两个按钮，
     #: 否则点「开始」会立刻复位，测试观察不到。
     cleanup: tuple[str, ...] = ()
+    restore: tuple[str, ...] = ()           # 独立的「恢复正常」动作（目前仅瑞昱 LED）
     source: str = ""                        # 命令来源资料文件名，页面可核对
 
 
@@ -183,12 +184,13 @@ REALTEK = VendorProfile(
         FunctionalCheck("VOICE", "语音振铃", ("mpring 0 1",), "OPERATOR_CONFIRM",
                         "人工确认听筒振铃；结束时执行 mpring 0 0",
                         cleanup=("mpring 0 0",), source="瑞昱产测指令.txt"),
-        FunctionalCheck("BUTTON", "按键", ("consoleset on", "echo btn_test 1 > /var/run/systemd.fifo"),
-                        "OPERATOR_CONFIRM", "按下按键后控制台打印对应按键信息；结束 consoleset off",
+        FunctionalCheck("BUTTON", "按键", ("consoleset on",), "MACHINE",
+                        "依次按下 WPS / WIFI / Reset；结束时读回显，三行 "
+                        "WPS / WIFI / Reset Button success! 齐全自动 PASS，缺一自动 FAIL",
                         cleanup=("consoleset off",), source="瑞昱产测指令.txt"),
         FunctionalCheck("LED", "指示灯", ("mpctl led on",), "OPERATOR_CONFIRM",
-                        "人工确认全亮；资料要求间隔 8 秒再执行下一条",
-                        cleanup=("mpctl led off", "mpctl led restore"),
+                        "人工确认全亮 / 全灭 / 恢复正常逻辑；三个动作各自单独下发",
+                        cleanup=("mpctl led off",), restore=("mpctl led restore",),
                         source="瑞昱产测指令.txt"),
         FunctionalCheck("USB", "USB 口识别", ("ls mnt",), "MACHINE", "回显中出现 U 盘挂载目录",
                         source="瑞昱产测指令.txt"),

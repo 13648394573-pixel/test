@@ -556,3 +556,27 @@ app-src\backend\.venv\Scripts\python.exe tools\workbench_console.py
 - 真实进程冒烟：`TW_WEB_USER=smokeuser` / `TW_WEB_PASSWORD=Smoke!123` 生效，未设置的两项回退内置，4 个 key 完整；服务 `9045` HTTP 200。零设备写入。
 - 已运行的服务仍是旧进程，**环境变量需下次重启服务生效**；本次未重启、未打断当前工作台。
 - 遗留：按用户要求保留内置回退，出厂默认值仍在代码常量与 git 历史中。若要彻底不落库，下一步可把内置回退改为本机配置文件（`%LOCALAPPDATA%\TestWorkbench\builtin-defaults.json`，外层 `.gitignore` 已排除 `form-defaults.json` / `credentials.json` 类本机数据）并清空代码常量。
+
+## 19. 产测工作台问题修复（2026-12-01 16:20 追加）
+
+### 19.1 问题三根因：写入成功但被「回滚到基线」撤销
+
+- 真机审计 `artifacts/production-write-test/console-audit.jsonl` 记录 12-01 15:29–15:30：`15:29:13` 批准写入 15 条 → `15:29:30` `production-form-write` **15/15 PASS** → `15:30:25` 批准「产测回滚 · REALTEK · 15 条」→ `15:30:37` `production-form-rollback` **15/15 逐键恢复基线** → `15:30:53` 批准恢复出厂 → `15:30:54` `flash default cs ; reboot`。
+- 结论：写入与回读均成功，随后点了「回滚到基线」把 15 项全部撤销，恢复出厂后自然只剩出厂值，并非写入未生效。
+- 处置：按用户要求删除「回滚到基线」入口（前端按钮/事件、后端 API 与两个回滚方法、写入前基线采集、预览文案），`production_view` 不再返回 `rollback_available`；CLI 的 R 阶段单键回滚不动。
+
+### 19.2 本次改动（对应用户 6 点）
+
+- ① 输入框：`.prod-grid` 7 个输入框统一 `autocomplete="off"`、`-webkit-autofill` 覆盖与 `:not(:placeholder-shown)` 已填态（`--blue-soft` 底 / `--blue-line` 边，失焦后保持），明暗主题一致；SSID 2.4G / 客户代码不再停留白框。
+- ② 结果表：新增独立 `#resultModal`，写入完成后自动弹出展示逐条结果；以 `result.at` 去重，SSE 反复刷新不重复弹；卡片内结果表保留。审核流程不变（写入 / 恢复出厂各自一次审核）。
+- ④ 回滚：见 19.1。
+- ⑤ 瑞昱功能测试：`FunctionalCheck` 新增 `restore` 字段；REALTEK LED 拆成 `mpctl led on` / `mpctl led off` / `mpctl led restore` 三个独立按钮（仅瑞昱三按钮，海思 / MTK 保持「开始 / 结束」两组）；`FUNCTION_TEST_PHASES` 增加 `restore`，命令仍只从已审核 Profile 查表。BUTTON 去掉错误的 `echo btn_test 1 > /var/run/systemd.fifo`，start=`consoleset on`、stop=`consoleset off`、`verdict=MACHINE`；结束时采集窗口放宽到 2.5 秒，累计 start + stop 回显，三行 `WPS / WIFI / Reset Button success!` 齐全自动 PASS、缺任意一行自动 FAIL（note 列出缺失项），均由 MACHINE 记录。
+- ⑥ 文案：删除「· 7 项必填 + 可选账号口令」、设备标识后小字、「（手填）」、「（瑞昱会写 3 个键）」、顶部「按钮审核」徽标（同步清掉 JS 引用），以及终端操控的「只读命令直通 · 白名单校验」与「已开启：只读回显不再脱敏…」两段提示（同步清掉 `revealNote` 监听）。其余提示（SSID 5G 括号说明、`prodNote`、页脚等）按「不要乱删」保留。
+
+### 19.3 验证与边界
+
+- 离线：`tools/test_production_*.py` **47 passed**（新增 3 例：按键三行齐全 PASS、缺 WIFI 自动 FAIL、LED restore 需审核）；资料层 + 能力包 **39 passed**；`py_compile` OK。
+- 前端：DOM 89 ids / 82 引用 0 缺失、CSS 变量无遗漏、标签闭合平衡、JS 语法 OK；jsdom **8/8**（结果弹窗展开与去重、结果行渲染、LED 三按钮与 restore 命令、按键 start 无 echo、回滚按钮/徽标移除）。
+- 服务：优雅 shutdown 后以 `--port 8765 --no-browser` 重启，`/api/state` 证实 `LED.restore` / `BUTTON.start` 生效且 `rollback_available` 已移除；自动凭据重连 `connected=true / online=true`；新 HTML 含 `resultModal`、无 `btnProdRollback` / `gateBadge`。已开窗口需 **F5** 刷新。
+- **零设备写入**：本轮只改代码与文档，未下发任何 `flash set` / 恢复出厂 / reboot；自动重连仅只读采集状态。
+- 已知限制：按键自动判定依赖「结束」时从 telnet 缓冲区读到三行打印；若设备未按预期打印或打印已提前丢失会判 FAIL，可人工复核后改判。海思 / MTK 功能测试与恢复出厂仍未真机验收。

@@ -13,13 +13,13 @@
 
 安全边界（与 CLI 控制台、平台 HYBRID 门控一致）：
   * 页面主流程：选择 telnet 管理 IP（仅 IPv4，连接成功后记住）-> 填账号口令
-    -> 产测表单 -> 按钮审核 -> 结果复核 / 回滚；能力包、最近证据、
+    -> 产测表单 -> 按钮审核 -> 结果表复核；能力包、最近证据、
     自由写入面板已从页面移除（后端只读命令与维护 API 仍保留，供 CLI 使用）；
   * 默认 READ-ONLY，自由 set / phase / rollback 命令关闭；产测写入必须走表单；
   * 每条写入先在后端生成 preview + preview_hash 并挂起，只有点
     「批准写入」按钮（自动带回同一 hash，120s 内）才由单线程 worker 下发；
   * 产测表单：选方案 + 填 SN/MAC/SSID/客户代码 -> 自动套用生成计划 ->
-    按钮审核 -> 逐条写入与回读 -> 结果复核 / 一键回滚；
+    按钮审核 -> 逐条写入与回读 -> 结果表自动弹出展示；
   * 所有设备动作串行执行，避免并发 telnet 会话；
   * 凭据只在进程内存；可选「记住」写到本机用户目录，不进仓库/日志/证据；
   * 输出统一脱敏（MAC/SN/口令），写入动作留脱敏审计 console-audit.jsonl。
@@ -76,6 +76,8 @@ COMMON_HOSTS = (
     "192.168.1.1", "192.168.0.1", "192.168.1.254", "192.168.100.1", "10.0.0.1",
 )
 MAX_SAVED_HOSTS = 12
+_BUTTON_SIGNALS = ("WPS Button success!", "WIFI Button success!",
+                   "Reset Button success!")
 # 内置回退：仅当对应环境变量未设置或取值不合法时生效；页面仍可覆盖并记住。
 BUILTIN_FORM_DEFAULTS = {
     "web_user": "useradmin", "web_password": "123456",
@@ -335,13 +337,13 @@ class Workbench:
         self.functional = functional_catalog()
         self.functional_verdicts: dict[str, dict[str, str]] = {}
         self.functional_last: dict[str, str] = {}
+        self.functional_outputs: dict[str, list[str]] = {}
         self.subscribers: list[queue.Queue] = []
         self.subscribers_lock = threading.Lock()
         self.pending_lock = threading.Lock()
         self.httpd: ThreadingHTTPServer | None = None
         self.profiles = profile_options()
         self.production_plan: FormPlan | None = None
-        self.production_run: dict[str, Any] | None = None
         self.production_result: dict[str, Any] | None = None
         self.factory_reset_note: str = ""
         self.refresh_state(emit=False)
@@ -383,7 +385,6 @@ class Workbench:
                 "commit_hint": list(plan.commit_hint),
             },
             "result": self.production_result,
-            "rollback_available": self.production_run is not None,
             "factory_reset_available": True,
             "factory_reset_note": self.factory_reset_note,
             "commit_hint": list(plan.commit_hint) if plan else [],
@@ -777,7 +778,7 @@ class Workbench:
 
         self.hang(command, preview, execute)
 
-    # -- 产测表单：计划 -> 按钮审核 -> 写入 -> 回读 -> 回滚 -----------------
+    # -- 产测表单：计划 -> 按钮审核 -> 写入 -> 回读 -> 结果表 ---------------
     def _read_production(self, step: "FormStep") -> str:
         if not step.read_command or self.session is None:
             return ""
@@ -805,9 +806,8 @@ class Workbench:
             return
         self.production_plan = plan
         self.production_result = None
-        self.production_run = None
         preview = plan.preview()
-        preview["写入前基线"] = ("已连接设备，批准时逐键采集" if self.session is not None
+        preview["设备连接"] = ("已连接，批准后下发" if self.session is not None
                           else "设备未连接：批准前请先连接设备")
         preview["逐条命令"] = f"共 {len(plan.steps)} 条，见审核窗口下方清单"
         commands = [step.as_dict() for step in plan.steps]
@@ -818,17 +818,15 @@ class Workbench:
                   kind="production", commands=commands)
 
     def execute_production(self, plan: FormPlan) -> None:
-        """按钮审核通过后执行：先采基线，再逐条写入与逐键回读比对。"""
+        """按钮审核通过后执行：逐条写入与逐键回读比对。"""
         if self.session is None:
             log_line(self, "产测写入中止：设备未连接，未下发任何写入")
             self.production_result = {
                 "profile": plan.profile_code, "verdict": "BLOCKED", "passed": 0,
                 "total": len(plan.steps), "rows": [], "note": "设备未连接",
-                "rollback_available": False,
             }
             self.broadcast_state()
             return
-        baseline = [self._read_production(step) for step in plan.steps]
         rows: list[dict[str, str]] = []
         for step in plan.steps:
             try:
@@ -857,91 +855,14 @@ class Workbench:
         verdict = ("PASS" if passed == len(rows) else
                    "FAIL" if any(item["status"] in ("FAIL", "ERROR") for item in rows)
                    else "BLOCKED")
-        self.production_run = {"plan": plan, "baseline": baseline}
         self.production_result = {
             "profile": plan.profile_code, "verdict": verdict,
             "passed": passed, "total": len(rows), "rows": rows,
-            "rollback_available": True,
             "at": datetime.now().strftime("%H:%M:%S"),
         }
         audit("production-form-write", profile=plan.profile_code,
               steps=len(rows), passed=passed, verdict=verdict)
         log_line(self, f"产测写入完成：{passed}/{len(rows)} 条回读通过，结论 {verdict}（明细见结果表）")
-        self.refresh_state()
-
-    def prepare_production_rollback(self) -> None:
-        run = self.production_run
-        if run is None:
-            log_line(self, "没有可回滚的产测写入基线")
-            self.broadcast_state()
-            return
-        plan: FormPlan = run["plan"]
-        baseline: list[str] = run["baseline"]
-        items: list[dict[str, Any]] = []
-        commands: list[dict[str, str]] = []
-        for step, raw in zip(plan.steps, baseline):
-            try:
-                command = step.rollback_command(raw)
-            except FormError as exc:
-                log_line(self, f"跳过回滚 {step.field}：{exc}")
-                continue
-            items.append({"step": step, "command": command, "baseline": raw})
-            commands.append({
-                "field": step.field,
-                "command": (step.masked_rollback_command()
-                            if step.sensitive else command),
-                "target": step.display_value(raw),
-                "read": step.read_command or "-",
-                "note": "按写入前基线恢复",
-            })
-        if not items:
-            log_line(self, "没有可安全生成的回滚命令")
-            self.broadcast_state()
-            return
-        preview = {
-            "动作": "产测写入回滚（逐键恢复到写入前基线）",
-            "方案": plan.profile_code, "条数": str(len(items)),
-            "基线来源": "本次写入前逐键采集（仅内存，未落盘）",
-            "风险": "恢复设备原标识；不执行 default cs / reboot",
-        }
-        self.hang(f"产测回滚 · {plan.profile_code} · {len(items)} 条",
-                  preview, lambda: self.execute_production_rollback(items),
-                  kind="rollback", commands=commands)
-
-    def execute_production_rollback(self, items: list[dict[str, Any]]) -> None:
-        if self.session is None:
-            log_line(self, "回滚中止：设备未连接")
-            return
-        rows: list[dict[str, str]] = []
-        for item in items:
-            step: FormStep = item["step"]
-            try:
-                self.session.console_write(item["command"])
-                raw = self._read_production(step)
-                want = self._normalize_observed(step.field, item["baseline"])
-                got = self._normalize_observed(step.field, raw)
-                status = "PASS" if raw and got == want else "MISSING"
-            except Exception as exc:
-                got, status = "-", type(exc).__name__
-            rows.append({
-                "field": step.field,
-                "command": (step.masked_rollback_command()
-                            if step.sensitive else item["command"]),
-                "expected": step.display_value(item["baseline"]),
-                "observed": step.display_value(got),
-                "status": status, "note": "回滚",
-            })
-        ok = sum(row["status"] == "PASS" for row in rows)
-        profile = (self.production_result or {}).get("profile", "")
-        self.production_run = None
-        self.production_result = {
-            "profile": profile,
-            "verdict": "ROLLED_BACK", "passed": ok, "total": len(rows),
-            "rows": rows, "rollback_available": False,
-            "note": "已按写入前基线回滚", "at": datetime.now().strftime("%H:%M:%S"),
-        }
-        audit("production-form-rollback", steps=len(rows), passed=ok)
-        log_line(self, f"产测回滚完成：{ok}/{len(rows)} 条恢复基线（明细见结果表）")
         self.refresh_state()
 
     # -- 功能测试框：语音 / 按键 / 指示灯 / USB ----------------------------
@@ -958,7 +879,7 @@ class Workbench:
             self.broadcast_state()
             return
         if not commands:
-            log_line(self, f"{code}/{key} 没有 {phase} 动作（资料未提供结束命令时无需复位）")
+            log_line(self, f"{code}/{key} 没有 {phase} 动作（该方案资料未提供对应命令）")
             self.broadcast_state()
             return
         item = next((t for t in self.functional.get(code, {}).get("tests", [])
@@ -967,23 +888,29 @@ class Workbench:
         rows = [{"field": f"{label} {index}", "command": command, "target": "-",
                  "note": "来自已审核 Profile.functional"}
                 for index, command in enumerate(commands, 1)]
+        action = {"start": "开始测试", "stop": "结束 / 复位",
+                  "restore": "恢复正常"}[phase]
+        mode = item["mode"] if item else "OPERATOR_CONFIRM"
+        if mode == "OPERATOR_CONFIRM":
+            judge = "人工确认（人眼 / 人耳），执行后请在测试框点「通过」或「不通过」"
+        elif key == "BUTTON":
+            judge = "机器回显判定；结束时三行按键打印齐全自动 PASS，缺一自动 FAIL"
+        else:
+            judge = "机器回显判定；USB 识别到挂载点会自动记录 PASS"
         preview = {
-            "动作": "开始测试" if phase == "start" else "结束 / 复位",
+            "动作": action,
             "方案": f"{code} / {self.functional.get(code, {}).get('name', '')}",
             "测试项": label,
             "命令": " ；".join(commands),
-            "判定方式": ("人工确认（人眼 / 人耳），执行后请在测试框点「通过」或「不通过」"
-                     if item and item["mode"] == "OPERATOR_CONFIRM" else
-                     "机器回显判定；USB 识别到挂载点会自动记录 PASS"),
+            "判定方式": judge,
             "观察信号": item["signal"] if item else "-",
             "资料来源": item["source"] if item else "-",
             "设备连接": ("已连接，批准后下发" if self.session is not None else
                      "⚠ 当前未连接：批准后会中止，不下发任何命令"),
         }
-        self.hang(
-            f"功能测试 · {code} · {label} · {'开始' if phase == 'start' else '结束'}",
-            preview, lambda: self.execute_functional(code, key, phase, commands),
-            kind="functional", commands=rows)
+        self.hang(f"功能测试 · {code} · {label} · {action}",
+                  preview, lambda: self.execute_functional(code, key, phase, commands),
+                  kind="functional", commands=rows)
 
     def execute_functional(self, code: str, key: str, phase: str,
                            commands: tuple[str, ...]) -> None:
@@ -991,24 +918,42 @@ class Workbench:
             log_line(self, "功能测试中止：设备未连接，未下发任何命令")
             self.broadcast_state()
             return
+        slot = f"{code}:{key}"
+        # 按键结束时要连设备积压的三行打印一起读出，采集窗口放宽到 2.5 秒。
+        seconds = 2.5 if (code == "REALTEK" and key == "BUTTON" and phase == "stop") else 0.6
         outputs: list[str] = []
         for command in commands:
             try:
-                # 动作类命令不等待完整回显（振铃 / 按键打印可能持续数十秒）。
-                outputs.append(self.session.console_write(command, seconds=0.6))
+                outputs.append(self.session.console_write(command, seconds=seconds))
                 log_line(self, f"已下发功能测试命令：{command}")
             except Exception as exc:
                 log_line(self, f"功能测试命令下发失败 {command}：{type(exc).__name__}: {exc}")
         joined = "\n".join(text for text in outputs if text).strip()
         stamp = datetime.now().strftime("%H:%M:%S")
-        self.functional_last[f"{code}:{key}"] = (
-            f"{stamp} {'开始' if phase == 'start' else '结束'} · " +
+        action = {"start": "开始", "stop": "结束", "restore": "恢复正常"}[phase]
+        self.functional_last[slot] = (
+            f"{stamp} {action} · " +
             (joined.replace("\n", " / ")[:180] or "设备无回显（动作类命令常见）"))
+        if phase == "start":
+            self.functional_outputs[slot] = [joined] if joined else []
+        elif joined:
+            self.functional_outputs.setdefault(slot, []).append(joined)
         audit("functional-test", profile=code, test=key, phase=phase,
               commands=" ; ".join(commands))
-        # USB 是唯一有机器可读信号的检查项；其余一律保留人工判定（HYBRID）。
-        if phase == "start" and key == "USB" and re.search(r"usb|mnt|usb\d", joined, re.I):
-            self.functional_verdicts[f"{code}:{key}"] = {
+        if code == "REALTEK" and key == "BUTTON" and phase == "stop":
+            text = "\n".join(self.functional_outputs.get(slot, []))
+            missing = [sig for sig in _BUTTON_SIGNALS if sig not in text]
+            verdict = "FAIL" if missing else "PASS"
+            self.functional_verdicts[slot] = {
+                "verdict": verdict, "at": stamp, "by": "MACHINE",
+                "note": ("三行按键打印齐全" if not missing
+                         else "缺少 " + "、".join(missing)),
+            }
+            self.functional_outputs[slot] = []
+            log_line(self, f"REALTEK 按键测试自动判定 {verdict}："
+                           + ("三行齐全" if not missing else "缺 " + "、".join(missing)))
+        elif phase == "start" and key == "USB" and re.search(r"usb|mnt|usb\d", joined, re.I):
+            self.functional_verdicts[slot] = {
                 "verdict": "PASS", "at": stamp, "by": "MACHINE",
                 "note": "回显含 USB 挂载点，自动判定"}
             log_line(self, f"{code} USB 测试：回显含挂载点，自动判定 PASS")
@@ -1017,7 +962,7 @@ class Workbench:
         self.broadcast_state()
 
     def set_functional_verdict(self, code: str, key: str, verdict: str) -> None:
-        """人工判定：语音 / 按键 / 指示灯无机器信号，必须由操作者确认。"""
+        """人工判定：语音 / 指示灯仍由操作者确认；按键由结束时回显自动判定。"""
         if verdict not in ("PASS", "FAIL", ""):
             log_line(self, "功能测试判定只能是 通过 / 不通过 / 清除")
             return
@@ -1095,9 +1040,6 @@ class Workbench:
             "重连": "不自动重连；执行后请手动点「连接设备」，若管理 IP 变化请改下拉地址",
             "设备连接": ("已连接，批准后下发" if online else
                      "⚠ 当前未连接：批准后会中止，不下发任何命令；请先连接设备"),
-            "回滚": ("写入前的逐键基线仍在内存，重连后可用「回滚到基线」恢复设备标识"
-                   if self.production_run else
-                   "本次没有产测写入基线；如需保留当前配置请先自行备份"),
         }
         log_line(self, f"恢复出厂已生成审核预览：{len(commands)} 条生效命令，等待按钮审核")
         self.hang(f"恢复出厂 · {profile.code} · {len(commands)} 条",
@@ -1373,8 +1315,6 @@ class Handler(BaseHTTPRequestHandler):
             )
         elif path == "/api/production/prepare":
             self.app.submit(lambda: self.app.prepare_production(body), urgent=True)
-        elif path == "/api/production/rollback":
-            self.app.submit(self.app.prepare_production_rollback, urgent=True)
         elif path == "/api/production/factory-reset":
             self.app.submit(lambda: self.app.prepare_factory_reset({
                 "reboot": bool(body.get("reboot", True)),
@@ -1382,7 +1322,6 @@ class Handler(BaseHTTPRequestHandler):
             }), urgent=True)
         elif path == "/api/production/clear":
             self.app.production_plan = None
-            self.app.production_run = None
             self.app.production_result = None
             self.app.factory_reset_note = ""
             self.app.broadcast_state()

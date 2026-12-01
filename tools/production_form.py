@@ -165,7 +165,7 @@ class FormPlan:
             "写入条数": str(len(self.steps)),
             "保持不变": f"{len(self.skipped)} 条（版本 / WPA / 未填写的账号口令等不下发）",
             "生效步骤": "；".join(self.commit_hint) + "（不自动执行；请用『恢复出厂』按钮审核后下发）",
-            "风险": "改写设备标识；写入前逐键采集基线，可用『回滚到基线』逐键恢复",
+            "风险": "改写设备标识；写入后请核对结果表，必要时重新生成计划覆盖",
         }
 
 
@@ -317,7 +317,7 @@ FUNCTION_TEST_ORDER = (
     ("USB", "USB 测试"),
 )
 FUNCTION_TEST_KEYS = frozenset(key for key, _ in FUNCTION_TEST_ORDER)
-FUNCTION_TEST_PHASES = frozenset({"start", "stop"})
+FUNCTION_TEST_PHASES = frozenset({"start", "stop", "restore"})
 
 
 def functional_catalog() -> dict[str, Any]:
@@ -337,6 +337,7 @@ def functional_catalog() -> dict[str, Any]:
                 "label": label,
                 "start": list(item.commands) if item else [],
                 "stop": list(item.cleanup) if item else [],
+                "restore": list(item.restore) if item else [],
                 "mode": item.verdict if item else "OPERATOR_CONFIRM",
                 "signal": item.expected_signal if item else "",
                 "note": item.note if item else "",
@@ -360,5 +361,10 @@ def functional_commands(code: str, key: str, phase: str) -> tuple[str, ...]:
     item = checks.get(key)
     if item is None:
         raise LookupError(f"方案 {code} 的资料里没有 {key} 测试命令")
-    commands = item.commands if phase == "start" else item.cleanup
+    if phase == "start":
+        commands = item.commands
+    elif phase == "stop":
+        commands = item.cleanup
+    else:
+        commands = item.restore
     return tuple(text.strip() for text in commands if text.strip())

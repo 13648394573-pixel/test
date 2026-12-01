@@ -50,6 +50,12 @@
   input:focus,select:focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-soft)}
   input.missing{border-color:var(--red);box-shadow:0 0 0 3px var(--red-soft)}
   input::placeholder{color:var(--muted);opacity:.9}
+  .prod-grid input:not(:placeholder-shown){background:var(--blue-soft);border-color:var(--blue-line)}
+  .prod-grid input:not(:placeholder-shown):focus{border-color:var(--blue);box-shadow:0 0 0 3px var(--blue-soft)}
+  .prod-grid input.missing{background:var(--red-soft)}
+  .prod-grid input:-webkit-autofill,.prod-grid input:-webkit-autofill:hover,
+  .prod-grid input:-webkit-autofill:focus{-webkit-text-fill-color:var(--ink);
+    -webkit-box-shadow:0 0 0 1000px var(--blue-soft) inset;caret-color:var(--ink)}
   .app{max-width:1520px;margin:0 auto;padding:18px 20px 12px}
   header{display:flex;align-items:center;justify-content:space-between;gap:16px;
          background:var(--card);border:1px solid var(--line);border-radius:15px;
@@ -243,6 +249,8 @@
          transition:opacity .26s ease,transform .26s cubic-bezier(.22,1,.36,1)}
   .toast.show{opacity:1;transform:none}
 
+  #resultModal .modal-box{width:min(980px,94vw)}
+  #resultModal .cmd-list{max-height:52vh}
   @keyframes cardIn{from{opacity:0;transform:translateY(12px) scale(.995)}to{opacity:1;transform:none}}
   .card.enter{animation:cardIn .48s cubic-bezier(.22,1,.36,1) both;animation-delay:var(--d,0ms)}
   @keyframes fadeUp{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}
@@ -296,7 +304,6 @@
     </div>
     <div class="head-right">
       <span class="badge off" id="connBadge">● 未连接</span>
-      <span class="badge gate" id="gateBadge">按钮审核</span>
       <button id="btnConnectTop">连接设备</button>
       <button id="btnRefresh" class="outline">刷新状态</button>
       <button id="btnTheme" class="ghost sm" title="切换深色 / 浅色">深色</button>
@@ -345,7 +352,7 @@
 
     <section class="col right">
       <div class="card prod-card" id="prodCard">
-        <div class="card-head"><h2>产测写入 · 7 项必填 + 可选账号口令</h2>
+        <div class="card-head"><h2>产测写入</h2>
           <span class="hint">填写 → 送审 → 写入回读 → 恢复出厂生效</span></div>
 
         <div class="steps" id="prodSteps">
@@ -358,16 +365,16 @@
         <div class="guard" id="prodGuard">尚未连接设备：可先填写并生成计划；执行写入前需先在左侧连接。</div>
 
         <div class="group">
-          <div class="group-head"><b>① 设备标识</b><span>全部必填 · 5G 自动带出 -5G，定制可手改</span></div>
+          <div class="group-head"><b>① 设备标识</b></div>
           <div class="prod-grid">
             <div class="field"><label>产测方案</label><select id="prodProfile"></select></div>
-            <div class="field"><label>客户代码</label><input id="prodCustomer" placeholder="例 C11470-03"></div>
-            <div class="field"><label>SN</label><input id="prodSn" placeholder="例 XPONDD91C1E6"></div>
-            <div class="field"><label>MAC</label><input id="prodMac" placeholder="例 60:D2:DD:91:C1:E6"></div>
-            <div class="field"><label>SSID 2.4G</label><input id="prodSsid" placeholder="例 XPON-1234"></div>
-            <div class="field"><label>SSID 5G（由 2.4G 自动带出 -5G，可手改）</label><input id="prodSsid5g" placeholder="例 XPON-1234-5G"></div>
-            <div class="field"><label>厂商 ID（手填）</label><input id="prodVendor" placeholder="例 XPON / HWTC / BTPT"></div>
-            <div class="field"><label>型号（瑞昱会写 3 个键）</label><input id="prodModel" placeholder="例 UN-G728AX / M851"></div>
+            <div class="field"><label>客户代码</label><input id="prodCustomer" autocomplete="off" placeholder="例 C11470-03"></div>
+            <div class="field"><label>SN</label><input id="prodSn" autocomplete="off" placeholder="例 XPONDD91C1E6"></div>
+            <div class="field"><label>MAC</label><input id="prodMac" autocomplete="off" placeholder="例 60:D2:DD:91:C1:E6"></div>
+            <div class="field"><label>SSID 2.4G</label><input id="prodSsid" autocomplete="off" placeholder="例 XPON-1234"></div>
+            <div class="field"><label>SSID 5G（由 2.4G 自动带出 -5G，可手改）</label><input id="prodSsid5g" autocomplete="off" placeholder="例 XPON-1234-5G"></div>
+            <div class="field"><label>厂商 ID</label><input id="prodVendor" autocomplete="off" placeholder="例 XPON / HWTC / BTPT"></div>
+            <div class="field"><label>型号</label><input id="prodModel" autocomplete="off" placeholder="例 UN-G728AX / M851"></div>
           </div>
         </div>
 
@@ -397,7 +404,6 @@
         <div class="prod-actions">
           <button id="btnProdPrepare">生成写入计划并送审</button>
           <button id="btnFactoryReset" class="dangerbtn">恢复出厂（随时可按）</button>
-          <button id="btnProdRollback" class="warnbtn" disabled>回滚到基线</button>
           <button id="btnProdClear" class="ghost sm">清空</button>
         </div>
         <div class="prod-sub">
@@ -423,8 +429,7 @@
       </div>
 
       <div class="card terminal-card">
-        <div class="card-head"><h2>终端操控</h2>
-          <span class="hint">只读命令直通 · 白名单校验</span></div>
+        <div class="card-head"><h2>终端操控</h2></div>
         <div class="cmd-row">
           <input id="cmdInput" placeholder="例：flash get HW_HWVER / cat /etc/version / help（↑↓ 翻历史）">
           <button id="btnRun">执行</button>
@@ -436,7 +441,6 @@
           <label class="check" style="margin:0"><input type="checkbox" id="optAutoScroll" checked> 自动滚动</label>
           <label class="check" style="margin:0"><input type="checkbox" id="optReveal" checked> 显示原始回显</label>
         </div>
-        <p class="hint reveal-note" id="revealNote">已开启：只读回显不再脱敏，SUPER_NAME / SUPER_PASSWORD、SN、MAC 等会明文显示在本机终端，便于核对写入值；仍受只读白名单约束，且只走本机 SSE 展示，不写审计 / 证据文件。复制日志或离机前请关闭。</p>
         <div class="chips" id="chips"><span class="lbl">快捷指令</span></div>
         <div class="log" id="log"></div>
         <p class="hint">写入 / 恢复出厂 / reboot 不在终端执行，请用上方「产测写入」表单与按钮审核。</p>
@@ -462,7 +466,7 @@
         <span class="hint" style="display:block;margin:4px 0 0">仅用于审计留痕，<b>无需输入任何文本</b></span>
       </div>
       <div id="mCmdWrap" style="display:none">
-        <p class="hint" style="margin:0 0 6px"><b>逐条写入命令</b>（写入前逐键采集基线，写后逐键回读比对）</p>
+        <p class="hint" style="margin:0 0 6px"><b>逐条写入命令</b>（写后逐键回读比对）</p>
         <div class="cmd-list"><table>
           <thead><tr><th>字段</th><th>命令</th><th>目标值</th></tr></thead>
           <tbody id="mCmdRows"></tbody>
@@ -477,6 +481,20 @@
   </div>
 </div>
 
+<div class="modal" id="resultModal">
+  <div class="modal-box">
+    <h3 id="rmTitle">产测写入结果</h3>
+    <p class="sub" id="rmSub"></p>
+    <div class="modal-body">
+      <div class="cmd-list"><table>
+        <thead><tr><th>字段</th><th>命令</th><th>目标</th><th>回读</th><th>结果</th></tr></thead>
+        <tbody id="rmRows"></tbody>
+      </table></div>
+    </div>
+    <div class="modal-actions"><button id="rmClose" class="ghost">关闭</button></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -488,6 +506,7 @@ let modalHandler = null;
 // 手动选过方案后不再被 SSE 状态刷新拉回，否则功能测试框里切方案会被重置。
 let profileTouched = false;
 let formDefaultsSig = "", ssid5gTouched = false, toastTimer = null, lastMetricsHtml = "";
+let lastResultAt = "";
 const FORM_FIELDS = {web_user:"prodWebUser", web_password:"prodWebPass",
                      admin_user:"prodAdminUser", admin_password:"prodAdminPass"};
 let theme = "light";
@@ -630,9 +649,6 @@ function render(){
   const cb = $("connBadge");
   cb.textContent = S.connected ? "● 已连接 uid=0(root)" : "● 未连接";
   cb.className = "badge " + (S.connected ? "on" : "off");
-  const gb = $("gateBadge");
-  gb.textContent = S.pending ? "⏳ 待人工审核" : "按钮审核";
-  gb.className = "badge gate " + (S.pending ? "hot" : "");
   $("btnConnectTop").textContent = S.connected ? "断开设备" : "连接设备";
   $("loginForm").style.display = S.connected ? "none" : "";
   $("connectedBox").style.display = S.connected ? "" : "none";
@@ -697,7 +713,7 @@ function openApproval(p){
   const hash = p.hash || "";
   const kind = p.kind || p.mode || "write";
   const danger = kind === "factory_reset";
-  const titles = {rollback:"产测回滚审核", production:"产测写入审核",
+  const titles = {production:"产测写入审核",
                   factory_reset:"⚠ 恢复出厂审核（设备会重启 / 可能换 IP）",
                   functional:"功能测试动作审核", write:"写入审核"};
   showModal({
@@ -705,8 +721,7 @@ function openApproval(p){
     sub: p.action || "动作已挂起，等待人工按钮审核",
     rows: p.preview || {},
     commands: p.commands || [],
-    confirmText: kind === "rollback" ? "批准回滚"
-                 : (danger ? "确认恢复出厂"
+    confirmText: (danger ? "确认恢复出厂"
                     : (kind === "functional" ? "批准执行测试" : "批准写入")),
     danger,
     onConfirm: async ()=>{
@@ -723,12 +738,26 @@ function updateSteps(plan, pend, result, note){
   if(plan) cur = 2;
   if(plan && pend.kind === "production") cur = 2;
   if(result) cur = 3;
-  if(note || pend.kind === "factory_reset" || pend.kind === "rollback") cur = 4;
+  if(note || pend.kind === "factory_reset") cur = 4;
   document.querySelectorAll("#prodSteps .step").forEach(el=>{
     const n = Number(el.dataset.step);
     el.className = "step" + (n < cur ? " done" : (n === cur ? " active" : ""));
     el.querySelector("i").textContent = n < cur ? "✓" : String(n);
   });
+}
+function resultRows(r){
+  return (r.rows||[]).map(row=>{
+    const cls = row.status === "PASS" ? "st-pass" : (["FAIL","ERROR"].includes(row.status) ? "st-fail" : "st-wait");
+    return `<tr><td>${esc(row.field)}</td><td class="wrap">${esc(row.command)}</td><td>${esc(row.expected)}</td><td>${esc(row.observed)}</td><td class="${cls}">${esc(row.status)}</td></tr>`;
+  }).join("");
+}
+function openResult(r){
+  const label = {PASS:"写入完成，回读全部通过", FAIL:"存在回读不一致",
+                 BLOCKED:"未连接或资料未验证"}[r.verdict] || r.verdict;
+  $("rmTitle").textContent = `${r.profile||""} · ${label}`;
+  $("rmSub").textContent = `${r.passed||0}/${r.total||0} 条通过 · ${r.at||""}${r.note ? " · " + r.note : ""}`;
+  $("rmRows").innerHTML = resultRows(r);
+  $("resultModal").classList.add("show");
 }
 function renderProduction(){
   const p = S.production || {};
@@ -737,13 +766,12 @@ function renderProduction(){
     sel.innerHTML = (p.profiles||[]).map(x=>`<option value="${esc(x.code)}">${esc(x.code)} · ${esc(x.name)}</option>`).join("");
   }
   if(p.selected && !profileTouched && sel.value !== p.selected) sel.value = p.selected;
-  $("btnProdRollback").disabled = !p.rollback_available;
   // 恢复出厂随时可按：不再要求先完成产测写入，门控只在审核弹窗内。
   $("btnFactoryReset").disabled = false;
   const plan = p.plan, pend = S.pending || {}, result = p.result;
   $("prodNote").textContent = (plan
     ? `已生成 ${plan.commands.length} 条 ${plan.profile} 命令 · ` +
-      (pend.kind === "production" ? "等待按钮审核" : "可复核结果 / 回滚 / 恢复出厂")
+      (pend.kind === "production" ? "等待按钮审核" : "可复核结果 / 恢复出厂")
     : "5G 由 2.4G 自动带出 -5G（定制可手改）；型号、厂商 ID 手填；账号口令已预填常用值；WPA / 版本不下发。")
     + (p.factory_reset_note ? " · " + p.factory_reset_note : "");
   updateSteps(plan, pend, result, p.factory_reset_note);
@@ -751,14 +779,13 @@ function renderProduction(){
   if(!r){ box.classList.remove("show"); return; }
   box.classList.add("show");
   const label = {PASS:"写入完成，回读全部通过", FAIL:"存在回读不一致",
-                 BLOCKED:"未连接或资料未验证", ROLLED_BACK:"已按基线回滚"}[r.verdict] || r.verdict;
+                 BLOCKED:"未连接或资料未验证"}[r.verdict] || r.verdict;
   $("prodVerdict").textContent = label;
   $("prodVerdict").className = r.verdict === "PASS" ? "st-pass" : (r.verdict === "FAIL" ? "st-fail" : "st-wait");
   $("prodSummary").textContent = `${r.passed||0}/${r.total||0} 条通过 · ${r.profile||""} ${r.at||""}${r.note ? " · " + r.note : ""}`;
-  $("prodRows").innerHTML = (r.rows||[]).map(row=>{
-    const cls = row.status === "PASS" ? "st-pass" : (["FAIL","ERROR"].includes(row.status) ? "st-fail" : "st-wait");
-    return `<tr><td>${esc(row.field)}</td><td class="wrap">${esc(row.command)}</td><td>${esc(row.expected)}</td><td>${esc(row.observed)}</td><td class="${cls}">${esc(row.status)}</td></tr>`;
-  }).join("");
+  $("prodRows").innerHTML = resultRows(r);
+  const stamp = r.at || `${r.verdict}-${(r.rows||[]).length}`;
+  if(stamp !== lastResultAt){ lastResultAt = stamp; openResult(r); }
 }
 
 function ftCode(){ return $("prodProfile").value || "REALTEK"; }
@@ -780,16 +807,20 @@ function renderFunctional(){
     const badgeCls = status === "PASS" ? "pass" : (status === "FAIL" ? "fail" : (last[slot] ? "wait" : ""));
     const start = (t.start||[]).map(c=>esc(c)).join("\n") || "（资料未提供）";
     const stop = (t.stop||[]).map(c=>esc(c)).join("\n");
+    const restore = (t.restore||[]).map(c=>esc(c)).join("\n");
+    const split = t.key === "LED" && !!restore;
     return `<div class="ftest ${cls}" data-code="${esc(code)}" data-key="${esc(t.key)}">
       <div class="ftest-head"><b>${esc(t.label)}</b><span class="ft-badge ${badgeCls}">${esc(badge)}</span></div>
-      <code>开始：${start}</code>
-      ${stop ? `<code>结束：${stop}</code>` : ""}
+      <code>${split ? "开启" : "开始"}：${start}</code>
+      ${stop ? `<code>${split ? "关闭" : "结束"}：${stop}</code>` : ""}
+      ${restore ? `<code>恢复正常：${restore}</code>` : ""}
       <div class="sig">${esc(t.signal||"")}</div>
       <div class="src">资料：${esc(t.source||"-")} · ${t.mode === "MACHINE" ? "回显自动判定" : "人工确认"}</div>
       ${last[slot] ? `<div class="last">最近：${esc(last[slot])}</div>` : ""}
       <div class="ftest-btns">
-        <button data-act="start" ${(t.start||[]).length ? "" : "disabled"}>开始测试</button>
-        <button data-act="stop" class="outline" ${stop ? "" : "disabled"}>结束 / 复位</button>
+        <button data-act="start" ${(t.start||[]).length ? "" : "disabled"}>${split ? "开启" : "开始测试"}</button>
+        <button data-act="stop" class="outline" ${stop ? "" : "disabled"}>${split ? "关闭" : "结束 / 复位"}</button>
+        ${restore ? `<button data-act="restore" class="outline">恢复正常</button>` : ""}
         <button data-act="PASS" class="outline">通过</button>
         <button data-act="FAIL" class="ghost">不通过</button>
       </div>
@@ -801,15 +832,12 @@ $("funcGrid").addEventListener("click", e=>{
   if(!btn || btn.disabled) return;
   const box = btn.closest(".ftest");
   const code = box.dataset.code, key = box.dataset.key, act = btn.dataset.act;
-  const call = (act === "start" || act === "stop")
+  const call = (act === "start" || act === "stop" || act === "restore")
     ? api("/api/functional/run", {code, key, phase:act})
     : api("/api/functional/verdict", {code, key, verdict:act});
   call.catch(err=>appendLog("[前端] " + err.message, "err"));
 });
 $("prodProfile").addEventListener("change", ()=>{ profileTouched = true; renderFunctional(); });
-$("optReveal").addEventListener("change", ()=>{
-  $("revealNote").style.display = $("optReveal").checked ? "" : "none";
-});
 
 let cmdHistory = [], cmdIndex = -1, cmdBusy = false, cmdTimer = null;
 function unlockCmd(msg){
@@ -974,7 +1002,6 @@ $("btnProdPrepare").onclick = async ()=>{
 $("btnFactoryReset").onclick = ()=>api("/api/production/factory-reset",
   {reboot:!$("prodSkipReboot").checked, profile:$("prodProfile").value})
   .catch(e=>appendLog("[前端] " + e.message,"err"));
-$("btnProdRollback").onclick = ()=>api("/api/production/rollback").catch(e=>appendLog("[前端] " + e.message,"err"));
 $("btnProdClear").onclick = ()=>{
   ["prodSn","prodMac","prodSsid","prodSsid5g","prodVendor","prodCustomer","prodModel",
    "prodWebUser","prodWebPass","prodAdminUser","prodAdminPass"]
@@ -986,8 +1013,17 @@ $("btnProdClear").onclick = ()=>{
 };
 $("mConfirm").onclick = async ()=>{ if(modalHandler){ try{ await modalHandler(); }catch(e){ appendLog("[前端] " + e.message, "err"); } } };
 $("mCancel").onclick = ()=>{ api("/api/cancel"); closeModal(); };
+$("rmClose").onclick = ()=>$("resultModal").classList.remove("show");
+$("resultModal").addEventListener("click", e=>{
+  if(e.target.id === "resultModal") $("resultModal").classList.remove("show");
+});
 document.addEventListener("keydown", e=>{
-  if(e.key === "Escape" && $("modal").classList.contains("show")){
+  if(e.key !== "Escape") return;
+  if($("resultModal").classList.contains("show")){
+    $("resultModal").classList.remove("show");
+    return;
+  }
+  if($("modal").classList.contains("show")){
     api("/api/cancel").catch(()=>{});
     closeModal();
   }

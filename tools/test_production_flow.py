@@ -135,8 +135,8 @@ class ProductionFlowTests(unittest.TestCase):
         self.assertIsNotNone(result)
         return pending, result
 
-    def test_full_write_and_rollback(self):
-        app, fake = self.app, self.fake
+    def test_full_write(self):
+        fake = self.fake
         pending, result = self._write(FORM)
         self.assertEqual(len(pending["commands"]), 11)
         self.assertEqual(result["verdict"], "PASS", result)
@@ -154,18 +154,6 @@ class ProductionFlowTests(unittest.TestCase):
         for forbidden in ("default cs", "reboot", "WPAKEY", "PASSWORD"):
             self.assertNotIn(forbidden, joined)
 
-        app.prepare_production_rollback()
-        rollback = app.snapshot()["pending"]
-        self.assertEqual(rollback["kind"], "rollback")
-        self.assertEqual(len(rollback["commands"]), 11)
-        self.assertTrue(app.approve(rollback["hash"]))
-
-        back = wait(lambda: (app.snapshot()["production"]["result"] or {}).get("verdict") == "ROLLED_BACK")
-        self.assertIsNotNone(back)
-        self.assertEqual(fake.values, BASE, "回滚后应逐键恢复基线")
-        self.assertFalse(app.snapshot()["production"]["rollback_available"])
-        self.assertEqual(len(fake.writes), 22)
-
     def test_credentials_write_stays_masked_everywhere(self):
         app, fake = self.app, self.fake
         pending, result = self._write({**FORM, **CREDS})
@@ -179,10 +167,6 @@ class ProductionFlowTests(unittest.TestCase):
             for secret in ("P@ssw0rd!", "Sup3r#Pass"):
                 self.assertNotIn(secret, blob)
             self.assertIn("<REDACTED>", blob)
-        # 回滚审核也不能泄露基线里的旧口令
-        app.prepare_production_rollback()
-        rb = app.snapshot()["pending"]
-        self.assertNotIn("P@ssw0rd!", json.dumps(rb["commands"], ensure_ascii=False))
 
     def test_no_device_is_blocked(self):
         self.app.session = None
@@ -244,6 +228,17 @@ class ProductionFlowTests(unittest.TestCase):
                          ("mpring 0 0",))
         self.assertEqual(functional_commands("MTK", "VOICE", "stop"),
                          ("/usr/script/voip_ring.sh stop",))
+        self.assertEqual(functional_commands("REALTEK", "BUTTON", "start"),
+                         ("consoleset on",))
+        self.assertEqual(functional_commands("REALTEK", "BUTTON", "stop"),
+                         ("consoleset off",))
+        self.assertEqual(functional_commands("REALTEK", "LED", "stop"),
+                         ("mpctl led off",))
+        self.assertEqual(functional_commands("REALTEK", "LED", "restore"),
+                         ("mpctl led restore",))
+        led = {t["key"]: t for t in catalog["REALTEK"]["tests"]}["LED"]
+        self.assertEqual(led["restore"], ["mpctl led restore"])
+        self.assertEqual({t["key"]: t for t in catalog["MTK"]["tests"]}["LED"]["restore"], [])
 
     def test_functional_run_requires_approval_and_only_uses_profile_commands(self):
         app, fake = self.app, self.fake
@@ -290,6 +285,49 @@ class ProductionFlowTests(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertEqual(found["verdict"], "PASS")
         self.assertEqual(found["by"], "MACHINE")
+
+    def _button_round(self, reply_text):
+        original = self.fake.console_write
+
+        def reply(command, seconds=1.0):
+            original(command, seconds)
+            return reply_text if command == "consoleset off" else ""
+
+        self.fake.console_write = reply
+        app = self.app
+        app.prepare_functional("REALTEK", "BUTTON", "start")
+        self.assertTrue(app.approve(app.snapshot()["pending"]["hash"]))
+        self.assertIsNotNone(wait(lambda: "consoleset on" in self.fake.writes))
+        app.prepare_functional("REALTEK", "BUTTON", "stop")
+        self.assertEqual([c["command"] for c in app.snapshot()["pending"]["commands"]],
+                         ["consoleset off"])
+        self.assertTrue(app.approve(app.snapshot()["pending"]["hash"]))
+        return wait(lambda: app.snapshot()["functional"]["verdicts"].get("REALTEK:BUTTON"))
+
+    def test_realtek_button_all_signals_auto_pass(self):
+        found = self._button_round(
+            "WPS Button success!\nWIFI Button success!\nReset Button success!")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["verdict"], "PASS")
+        self.assertEqual(found["by"], "MACHINE")
+        self.assertNotIn("echo btn_test", " ; ".join(self.fake.writes))
+
+    def test_realtek_button_missing_signal_auto_fail(self):
+        found = self._button_round("WPS Button success!\nReset Button success!")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["verdict"], "FAIL")
+        self.assertEqual(found["by"], "MACHINE")
+        self.assertIn("WIFI Button success!", found["note"])
+
+    def test_realtek_led_restore_requires_approval(self):
+        app = self.app
+        app.prepare_functional("REALTEK", "LED", "restore")
+        pending = app.snapshot()["pending"]
+        self.assertEqual([c["command"] for c in pending["commands"]],
+                         ["mpctl led restore"])
+        self.assertEqual(self.fake.writes, [], "审核前零下发")
+        self.assertTrue(app.approve(pending["hash"]))
+        self.assertIsNotNone(wait(lambda: "mpctl led restore" in self.fake.writes))
 
     # -- 原始回显通道（开关可控） ------------------------------------------
     def test_terminal_reveal_switch_controls_plaintext(self):

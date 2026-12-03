@@ -580,3 +580,97 @@ app-src\backend\.venv\Scripts\python.exe tools\workbench_console.py
 - 服务：优雅 shutdown 后以 `--port 8765 --no-browser` 重启，`/api/state` 证实 `LED.restore` / `BUTTON.start` 生效且 `rollback_available` 已移除；自动凭据重连 `connected=true / online=true`；新 HTML 含 `resultModal`、无 `btnProdRollback` / `gateBadge`。已开窗口需 **F5** 刷新。
 - **零设备写入**：本轮只改代码与文档，未下发任何 `flash set` / 恢复出厂 / reboot；自动重连仅只读采集状态。
 - 已知限制：按键自动判定依赖「结束」时从 telnet 缓冲区读到三行打印；若设备未按预期打印或打印已提前丢失会判 FAIL，可人工复核后改判。海思 / MTK 功能测试与恢复出厂仍未真机验收。
+
+## 20. 功能测试免审核与按键判定加固（2026-12-01 16:40）
+
+### 20.1 需求与范围
+
+用户两点：① 取消功能测试动作审核以提高效率；② 按键测试不通过，平台没识别到三条按键打印（同一个按键可能回复多条同样的指令）。明确要求「其他地方不要擅自改动」，故本轮**前端 HTML 零改动**，写入流程、恢复出厂审核、UI 文案、资料层 `profiles.py` 均未触碰。
+
+### 20.2 审核取消
+
+`prepare_functional()` 不再调用 `hang(kind="functional")`：命令合法性校验、空动作检查、设备连接检查后直接 `execute_functional()`。API 仍为 `POST /api/functional/run` 且走优先队列（`urgent=True`），前端按钮无需改动；审核弹窗由 SSE 的 `approval_required` 事件驱动，后端不再发该事件，因此点击即下发。产测写入与恢复出厂的按钮审核**保持不变**。
+
+审计证据（`console-audit.jsonl` 16:33–16:36）：9 个功能测试动作各对应一条 `gui-button-approve`，取消后每次操作少一次人工确认。
+
+### 20.3 按键判定根因与修复
+
+审计显示 16:34:07 下发 `consoleset on`、16:35:20 才点结束，中间 **73 秒平台没有任何设备读取**；原实现只靠 `console_write("consoleset off", seconds=2.5)` 的回显窗口一次性捞取，且判定要求精确整行 `WPS / WIFI / Reset Button success!`。因此重复打印、提示符前缀 / 大小写 / ANSI、分批到达、或自动刷新提前读走积压打印都会判 FAIL。审计文件只记录下发命令、**不记录回显原文**，故实际打印格式仍待真机样本确认。
+
+修复（`tools/workbench_gui_server.py`）：
+
+1. **先纯读积压**：REALTEK BUTTON 的 `stop` 在下发 `consoleset off` **之前**，用 `TelnetSession.drain(0.7, quiet=0.4)` 两次纯读（不发命令）把 start→stop 之间积压的异步打印收进 `functional_outputs`；结束命令的回显同样累计，覆盖「打印在 off 之前」与「off 之后才汇总输出」两种时序。
+2. **暂停自动刷新吞噬**：新增 `self.button_capture`，按键测试进行中 `auto_loop` 跳过 `refresh_state()`——`flash get` 回读会把积压的 `Button success!` 行一起带走后丢弃。
+3. **判定放宽**：`button_missing()` 按行剥离 ANSI、忽略大小写，要求同一行同时含按键名（`\bwps\b` / `\bwifi\b` / `\breset\b`）与 `button\s*success`；用集合去重，**同一按键打印多条不影响结果**。缺失项按 `_BUTTON_LABEL` 列出。
+4. **可核对**：REALTEK BUTTON 结束时 `functional_last` 保留最多 600 字符采集原文（不再折叠成 ` / `），测试框「最近」行显示平台究竟读到了什么，便于反馈。
+5. 结束后清空 `functional_outputs[slot]` 并释放 `button_capture`。
+
+### 20.4 验证与待协助
+
+- 离线：`tools/test_production_form.py + tools/test_production_flow.py` **50 passed**（新增重复打印 PASS、提示符/大小写/ANSI 宽容、纯读积压 PASS、无审核挂起等断言）；资料层 + 能力包 **39 passed**；`py_compile` OK。
+- 前端（零改动）静态：DOM 89 ids / 82 引用 0 缺失、CSS 变量无遗漏、标签闭合平衡、JS 语法 OK；jsdom **6/6**（LED 三按钮仍在、start/stop 均 POST `/api/functional/run`、点击后无审核弹窗、前端无 `/api/approve` 调用）。
+- 服务：优雅 shutdown 后重启，只读验证新契约；**零设备写入**，未下发任何 `flash set` / 恢复出厂 / reboot。
+- **需用户协助**：若真机仍判 FAIL，请提供一次按键测试的原始打印（测试框「最近」行现在会显示平台采集到的原文，或设备串口/终端日志里的三行打印），并说明这三行是在平台终端还是设备串口看到的；据此确认打印格式 / 通道与采集窗口。
+
+## 21. 依据真机回显修正按键判定信号（2026-12-01 17:04）
+
+### 21.1 用户提供的真机 `consoleset on` 回显
+
+关键行（夹在约 200 行 wlan0/wlan1 重配置、`flash_set:*`、`set_hapd_cfg` 噪声之间）：
+
+```
+# consoleset on
+tty_name: /dev/ttyp0
+ioctl TIOCCONS: Success
+# WPS button do something for wlan0
+WIFI On/Off button do something
+... 大量 wlan 重配置日志 ...
+1.Reset button reboot the system
+===> system reboot now
+```
+
+**结论一（判定失效的真正原因）**：真机打印是 `WPS button do something` / `WIFI On/Off button do something` / `Reset button reboot the system`，**完全不是**资料文档与 §19 实现里写死的 `WPS / WIFI / Reset Button success!`。旧判定按精确子串匹配，因此必然永远 FAIL，与采集窗口无关。资料里的三行 `Button success!` 保留为兼容分支（不同固件批次可能不同），但以真机格式为准。
+
+**结论二（采集通道没问题）**：`tty_name: /dev/ttyp0` + `ioctl TIOCCONS: Success` 表明 `consoleset on` 已把 console 输出重定向到当前 telnet pty，按键打印确实进入会话缓冲区，**不需要**改成手动粘贴文本判定。
+
+**结论三（Reset 会掐断会话）**：`1.Reset button reboot the system` 后紧跟 `===> system reboot now`，设备重启会关闭 telnet 会话；若三个键按完才点「结束」，结束时的读取可能已无连接可用。
+
+### 21.2 改动（仍限定在按键判定，前端 HTML 零改动）
+
+- `_BUTTON_ACTION` 同时认三种真机动作词 `button do something` / `button reboot the system` 与资料格式 `button success`；`button_missing()` 按行剥 ANSI、忽略大小写，要求同一行含按键名 + 动作词，集合去重（同一按键多次打印不影响）。
+- `_BUTTON_LABEL` 改为真机三行原文，缺项提示给出实际期望打印而不是 `Button success!`。
+- **持续采集**：新增 `_capture_button_output()`，`auto_loop` 在 `button_capture` 期间每 5 秒把纯读积压文本收进 `functional_outputs[slot]`；任务走 worker 队列与 `console_write` 串行，不争抢 socket，也不下发 `flash get` 吞掉打印。Reset 触发 reboot 前已读到的打印因此不会随会话断开丢失。
+- 结束时 `functional_last` 显示「采集 N 字符 · 命中 X/3 · 识别到的按键行」，直接可见平台读到了什么。
+- 后台定时采集对会话异常静默处理（`log_errors=False`），避免 reboot 后每 5 秒刷日志。
+
+### 21.3 验证与状态
+
+- 离线 **53 passed**（新增真机日志含噪声/重复仍 PASS、缺 WIFI 列出真机行、Reset reboot 前采集仍 PASS），资料层 + 能力包 **39 passed**；`py_compile` OK。
+- 服务优雅重启 `8765`，`/api/state` `connected=true / online=true / pending=None`、HTTP 200；自动凭据重连成功。**零设备写入**。
+- 一次「用系统 Python 读临时文件跑完整原文」的独立验证因 Git Bash `/tmp` 与 Windows Python 路径映射不一致未执行，按规则未重试；同逻辑已由 venv 下 53 例离线测试中的真机节选用例覆盖通过。
+- **设备状态待用户确认**：用户说明「设备现在恢复出厂了」。日志只能证明 Reset 键触发 `system reboot now`（不等于 `flash default cs` 恢复出厂）；若另行点过页面「恢复出厂」，此前产测写入值会被清除。服务重启后自动重连显示设备在线 `192.168.1.1`，凭据仍有效。
+
+## 22. 按键回显直通「终端操控」（2026-12-01 17:24）
+
+### 22.1 用户反馈与根因
+
+用户「按了按键但没有反应」。核查确认：`_capture_button_output()` 原先只把异步打印**静默**收进 `functional_outputs` 供结束时自动判定，从不产生 SSE `log` 事件；只有点「结束 / 复位」才在测试框出一行摘要。因此按键期间终端操控区域完全无输出，操作者无法判断设备是否真的打印了回显。此外 `auto_loop` 每 5 秒才排一次采集， pressing 与可见反馈之间还有明显延迟。
+
+同时发现本机残留 **3 个**工作台实例：`8765`（已连接）、`1252` / `23340`（未连接），而 `%TEMP%\tw-gui.port` 指向未连接的 `23340`；从桌面入口新开的窗口会连到没有设备会话的实例，同样表现为「点了没反应」。
+
+### 22.2 改动（仍限定按键回显，未改判定规则与写入流程）
+
+- `print_button_echo()`：把纯读到的原文按行剥 ANSI、去空行 / 纯提示符，以 `[按键回显] ` 前缀经 SSE `log` 事件逐行推到「终端操控」；单次最多展示 80 行（原文仍完整进判定缓冲），避免 wlan 重配置日志刷屏。
+- 新增 `button_loop` 守护线程：按键测试进行中每 0.2 秒排一次 `_capture_button_output` 到 worker 队列，与所有设备命令串行、不并发读 socket；`button_capture_pending` 防止任务堆积。原 5 秒 `auto_loop` 在按键期间不再排 `refresh_state`，继续避免 `flash get` 吞掉积压打印。
+- `_drain_button_output()` 改为单次短读（默认 0.22s / quiet 0.10）；结束与手动读取用较长窗口（`0.7 / 0.8` 秒）补齐尾部分包。打印与判定缓冲互不损耗。
+- 终端新增包装命令 `btn`（按钮「读取按键回显」）：纯读积压、不下发任何设备命令；读不到时提示「先点开始测试再按面板按键」。已加进 `help` 与终端操控提示文案。
+- `button_read_lost`：Reset 触发 reboot 断开会话时停止高频轮询，并给出「此前打印仍保留、结束时照常判定、继续请先重新连接设备」的提示。
+- 开始按键测试时打印一条「按键回显直通已开启」日志，明确告知操作者现在按面板按键即可看到原文。
+- 判定逻辑（`button_missing` / 三行真机动作词 / `PASS|FAIL`）、命令来源、审核门控、其它三个功能测试框**均未改动**。
+
+### 22.3 验证与服务状态
+
+- 离线 `tools/test_production_flow.py + tools/test_production_form.py` **58 passed**（新增 5 例：ANSI/提示符清洗、捕获原文逐行进终端且仍进判定缓冲、`btn` 打印积压回显且零下发、空读取提示、会话断开停止轮询）；`py_compile` OK。
+- 前端 jsdom：DOM `90 ids / 83 refs` 0 缺失、JS 语法 OK、`render()` 正常、`btnReadEcho` 点击确实 POST `/api/command` 且 `line=btn`、`[按键回显]` 日志能追加进终端框。
+- 干净重启：优雅关闭 3 个残留实例后，仅以 `--port 8765 --no-browser` 启动一个；`%TEMP%\tw-gui.port` 恢复为 `8765|<稳定 token>`，`/api/state` HTTP 200、`connected=true / online=true / uid=0(root) / pending=None`。**零设备写入**，未下发任何 `flash set` / 恢复出厂 / reboot；真机按键动作留给操作者在窗口里执行。
+- 操作顺序：先 F5 刷新已开窗口 → 点「连接设备」（如已断开）→ 按键测试点「开始测试」→ 按下面板 WPS / WIFI / Reset → 回显实时出现在「终端操控」；Reset 会触发 reboot 断开会话，属正常现象，结束后按需重新连接。

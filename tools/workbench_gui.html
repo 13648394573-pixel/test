@@ -436,6 +436,7 @@
         </div>
         <div class="cmd-tools">
           <span class="cmd-state" id="cmdState">就绪</span>
+          <button id="btnReadEcho" class="ghost sm">读取按键回显</button>
           <button id="btnClearLog" class="ghost sm">清空日志</button>
           <button id="btnCopyLog" class="ghost sm">复制日志</button>
           <label class="check" style="margin:0"><input type="checkbox" id="optAutoScroll" checked> 自动滚动</label>
@@ -443,7 +444,7 @@
         </div>
         <div class="chips" id="chips"><span class="lbl">快捷指令</span></div>
         <div class="log" id="log"></div>
-        <p class="hint">写入 / 恢复出厂 / reboot 不在终端执行，请用上方「产测写入」表单与按钮审核。</p>
+        <p class="hint">写入 / 恢复出厂 / reboot 不在终端执行，请用上方「产测写入」表单与按钮审核。按键测试点「开始测试」后，按下面板按键，回显会实时打印在这里；也可点「读取按键回显」主动读取积压打印（Reset 键会触发 reboot 断开会话）。</p>
       </div>
     </section>
   </main>
@@ -873,6 +874,10 @@ $("chips").insertAdjacentHTML("beforeend",
   chips.map(c=>`<span class="chip" data-c="${esc(c)}">${esc(c)}</span>`).join(""));
 $("chips").addEventListener("click", e=>{ if(e.target.dataset.c) run(e.target.dataset.c); });
 $("btnRun").onclick = ()=>run($("cmdInput").value);
+$("btnReadEcho").onclick = ()=>{
+  if(cmdBusy){ appendLog("⏳ 上一条命令仍在执行（设备动作串行），请稍候", "warn"); return; }
+  run("btn");
+};
 $("btnClearLog").onclick = ()=>{ $("log").innerHTML = ""; setCmdState("日志已清空", ""); };
 $("btnCopyLog").onclick = async ()=>{
   const text = $("log").innerText;

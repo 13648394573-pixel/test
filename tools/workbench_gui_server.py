@@ -76,8 +76,44 @@ COMMON_HOSTS = (
     "192.168.1.1", "192.168.0.1", "192.168.1.254", "192.168.100.1", "10.0.0.1",
 )
 MAX_SAVED_HOSTS = 12
-_BUTTON_SIGNALS = ("WPS Button success!", "WIFI Button success!",
-                   "Reset Button success!")
+_BUTTON_KEYS = ("WPS", "WIFI", "RESET")
+_BUTTON_LABEL = {
+    "WPS": "WPS button do something",
+    "WIFI": "WIFI On/Off button do something",
+    "RESET": "Reset button reboot the system",
+}
+# 真机瑞昱（2026-12-01 回显）打印 "# WPS button do something for wlan0" /
+# "WIFI On/Off button do something" / "1.Reset button reboot the system"；
+# 资料文档另给 "XXX Button success!"。两种固件打印都认，避免批次差异误判。
+_BUTTON_ACTION = re.compile(
+    r"button\s*:?\s*(?:do\s+something|success|reboot\s+the\s+system)", re.I)
+_BUTTON_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+#: 单次采集最多往终端打印的行数；原文仍完整进入判定缓冲，不受此上限影响。
+_BUTTON_ECHO_MAX = 80
+_BUTTON_PROMPTS = {"#", "$", ">", "# ", "$ ", "> ", "#\t", "$\t"}
+
+
+def button_echo_lines(text: str) -> list[str]:
+    """按键回显原文按行整理：剥 ANSI、去空行与纯提示符，便于终端逐行打印。"""
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = _BUTTON_ANSI.sub("", raw).strip()
+        if line and line not in _BUTTON_PROMPTS:
+            lines.append(line)
+    return lines
+
+
+def button_missing(text: str) -> list[str]:
+    """找出未识别到的按键；同一按键多次打印、大小写、ANSI、前缀都不影响。"""
+    found: set[str] = set()
+    for raw in text.splitlines():
+        line = _BUTTON_ANSI.sub("", raw).strip().lower()
+        if not _BUTTON_ACTION.search(line):
+            continue
+        for key in _BUTTON_KEYS:
+            if re.search(rf"\b{key.lower()}\b", line):
+                found.add(key)
+    return [key for key in _BUTTON_KEYS if key not in found]
 # 内置回退：仅当对应环境变量未设置或取值不合法时生效；页面仍可覆盖并记住。
 BUILTIN_FORM_DEFAULTS = {
     "web_user": "useradmin", "web_password": "123456",
@@ -338,6 +374,10 @@ class Workbench:
         self.functional_verdicts: dict[str, dict[str, str]] = {}
         self.functional_last: dict[str, str] = {}
         self.functional_outputs: dict[str, list[str]] = {}
+        self.button_capture: str | None = None
+        # 按键回显直通：单轮采集在途标记 + 会话中断标记，避免高频轮询堆积任务。
+        self.button_capture_pending = False
+        self.button_read_lost = False
         self.subscribers: list[queue.Queue] = []
         self.subscribers_lock = threading.Lock()
         self.pending_lock = threading.Lock()
@@ -576,7 +616,8 @@ class Workbench:
             try:
                 if cmd == "help":
                     say("只读原生命令：flash get KEY / flash all hs|cs / cat /etc/version / id / uname -a / ifconfig br0 / grep ... / prolinecmd ... display")
-                    say("包装命令：status / read KEY / all hs|cs [N] / diag / raw CMD / packages / plan A|B|R / evidence")
+                    say("包装命令：status / read KEY / all hs|cs [N] / diag / btn / raw CMD / packages / plan A|B|R / evidence")
+                    say("btn = 读取按键回显（纯读积压，不下发命令）；按键测试开始后回显会实时打印在这里")
                     say("自由写入 set / phase / rollback 默认关闭；产测请用页面表单（自动套用 + 按钮审核）")
                 elif cmd in ("status", "refresh"):
                     self.refresh_state()
@@ -604,6 +645,16 @@ class Workbench:
                     for command in ("id", "uname -a", "cat /proc/uptime", "ifconfig br0"):
                         raw = read(command)
                         say(f"$ {command}\n  " + (raw.replace("\n", "\n  ") or "（无回显）"))
+                elif cmd in ("btn", "button", "readbtn", "按键回显"):
+                    self.require_device()
+                    chunks = self._drain_button_output(seconds=0.8, quiet=0.20)
+                    if chunks and self.button_capture is not None:
+                        self.functional_outputs.setdefault(
+                            self.button_capture, []).extend(chunks)
+                    shown = self.print_button_echo("\n".join(chunks), emit=say)
+                    if not shown:
+                        say("[按键回显] 本次未读到设备打印；先点「按键测试 · 开始测试」，"
+                            "再按面板按键（Reset 键会触发 reboot）")
                 elif cmd == "raw" or looks_like_device_command(line):
                     command = _native_command(line, cmd, tokens)
                     assert_console_read(command)
@@ -867,11 +918,7 @@ class Workbench:
 
     # -- 功能测试框：语音 / 按键 / 指示灯 / USB ----------------------------
     def prepare_functional(self, code: str, key: str, phase: str) -> None:
-        """生成功能测试动作审核；命令只从已审核 Profile 查表，前端不传命令。"""
-        if self._pending_view() is not None:
-            log_line(self, "已有动作等待人工审核，请先批准或取消当前审核")
-            self.broadcast_state()
-            return
+        """功能测试动作不再走人工审核：命令只从已审核 Profile 查表，直接下发。"""
         try:
             commands = functional_commands(code, key, phase)
         except (ValueError, LookupError) as exc:
@@ -882,35 +929,79 @@ class Workbench:
             log_line(self, f"{code}/{key} 没有 {phase} 动作（该方案资料未提供对应命令）")
             self.broadcast_state()
             return
+        if self.session is None:
+            log_line(self, "功能测试中止：设备未连接，未下发任何命令")
+            self.broadcast_state()
+            return
         item = next((t for t in self.functional.get(code, {}).get("tests", [])
                      if t["key"] == key), None)
         label = item["label"] if item else key
-        rows = [{"field": f"{label} {index}", "command": command, "target": "-",
-                 "note": "来自已审核 Profile.functional"}
-                for index, command in enumerate(commands, 1)]
         action = {"start": "开始测试", "stop": "结束 / 复位",
                   "restore": "恢复正常"}[phase]
-        mode = item["mode"] if item else "OPERATOR_CONFIRM"
-        if mode == "OPERATOR_CONFIRM":
-            judge = "人工确认（人眼 / 人耳），执行后请在测试框点「通过」或「不通过」"
-        elif key == "BUTTON":
-            judge = "机器回显判定；结束时三行按键打印齐全自动 PASS，缺一自动 FAIL"
-        else:
-            judge = "机器回显判定；USB 识别到挂载点会自动记录 PASS"
-        preview = {
-            "动作": action,
-            "方案": f"{code} / {self.functional.get(code, {}).get('name', '')}",
-            "测试项": label,
-            "命令": " ；".join(commands),
-            "判定方式": judge,
-            "观察信号": item["signal"] if item else "-",
-            "资料来源": item["source"] if item else "-",
-            "设备连接": ("已连接，批准后下发" if self.session is not None else
-                     "⚠ 当前未连接：批准后会中止，不下发任何命令"),
-        }
-        self.hang(f"功能测试 · {code} · {label} · {action}",
-                  preview, lambda: self.execute_functional(code, key, phase, commands),
-                  kind="functional", commands=rows)
+        log_line(self, f"功能测试 · {code} · {label} · {action}：直接下发（无需审核）")
+        self.execute_functional(code, key, phase, commands)
+
+    def _drain_button_output(self, log_errors: bool = True,
+                             seconds: float = 0.22, quiet: float = 0.10) -> list[str]:
+        """纯读积压：不发送任何命令，把异步按键打印取回来。
+
+        实时直通由 button_loop 每 0.2 秒排一次短读；结束 / 手动读取时用稍长
+        窗口补齐分批到达的尾部。文本只用于判定与终端展示，不写审计 / 证据文件。
+        """
+        drain = getattr(self.session, "drain", None)
+        if drain is None:
+            return []
+        try:
+            try:
+                text = drain(seconds, quiet=quiet)
+            except TypeError:
+                text = drain(seconds)
+        except Exception as exc:
+            # Reset 键会触发设备 reboot 断开会话；后台定时采集不刷日志。
+            self.button_read_lost = True
+            if log_errors:
+                log_line(self, f"按键回显采集跳过：{type(exc).__name__}: {exc}")
+            return []
+        return [text] if text else []
+
+    def print_button_echo(self, text: str, emit=None) -> int:
+        """把按键回显原文逐行推到「终端操控」日志（SSE log 事件）。
+
+        判定用的完整原文仍留在 functional_outputs；这里只限制展示行数，避免
+        一次上百行 wlan 重配置日志把终端刷爆。``emit`` 可传 run_command 的
+        say()，让「本次输出 N 行」把直通打印一并计入。
+        """
+        send = emit or (lambda line: log_line(self, line))
+        lines = button_echo_lines(text)
+        for line in lines[:_BUTTON_ECHO_MAX]:
+            send("[按键回显] " + line)
+        if len(lines) > _BUTTON_ECHO_MAX:
+            send(f"[按键回显] … 另有 {len(lines) - _BUTTON_ECHO_MAX} 行未显示"
+                 "（原文仍完整计入判定）")
+        return len(lines)
+
+    def _capture_button_output(self) -> None:
+        """button_loop 调用：异步按键打印实时打印到终端，并收进判定缓冲。
+
+        任务排在 worker 队列里执行，与 console_write 串行，不争抢 socket；
+        Reset 触发 reboot 前已读到的打印因此不会随会话断开而丢失。
+        """
+        slot = self.button_capture
+        if slot is None or self.session is None:
+            self.button_capture_pending = False
+            return
+        try:
+            chunks = self._drain_button_output(log_errors=False)
+        finally:
+            self.button_capture_pending = False
+        if chunks:
+            self.functional_outputs.setdefault(slot, []).extend(chunks)
+            self.print_button_echo("\n".join(chunks))
+        if self.button_read_lost and self.button_capture is not None:
+            self.button_capture = None
+            log_line(self, "[按键回显] 设备会话已断开（Reset 键会触发 reboot），"
+                           "实时采集已停止；此前打印仍保留，结束时照常判定，"
+                           "继续测试请先重新点「连接设备」")
 
     def execute_functional(self, code: str, key: str, phase: str,
                            commands: tuple[str, ...]) -> None:
@@ -919,9 +1010,17 @@ class Workbench:
             self.broadcast_state()
             return
         slot = f"{code}:{key}"
-        # 按键结束时要连设备积压的三行打印一起读出，采集窗口放宽到 2.5 秒。
-        seconds = 2.5 if (code == "REALTEK" and key == "BUTTON" and phase == "stop") else 0.6
+        capture = code == "REALTEK" and key == "BUTTON"
+        if capture and phase == "start":
+            self.button_capture = slot
+            self.functional_outputs[slot] = []
+            self.button_read_lost = False
+            log_line(self, "按键回显直通已开启：现在按下面板按键，回显会实时打印在「终端操控」；"
+                           "Reset 键会触发 reboot 断开会话，属正常现象")
         outputs: list[str] = []
+        if capture and phase == "stop":
+            outputs.extend(self._drain_button_output(seconds=0.7, quiet=0.25))
+        seconds = 1.2 if (capture and phase == "stop") else 0.6
         for command in commands:
             try:
                 outputs.append(self.session.console_write(command, seconds=seconds))
@@ -931,27 +1030,39 @@ class Workbench:
         joined = "\n".join(text for text in outputs if text).strip()
         stamp = datetime.now().strftime("%H:%M:%S")
         action = {"start": "开始", "stop": "结束", "restore": "恢复正常"}[phase]
-        self.functional_last[slot] = (
-            f"{stamp} {action} · " +
-            (joined.replace("\n", " / ")[:180] or "设备无回显（动作类命令常见）"))
-        if phase == "start":
+        if not (capture and phase == "stop"):
+            self.functional_last[slot] = (
+                f"{stamp} {action} · " +
+                (joined.replace("\n", " / ")[:180] or "设备无回显（动作类命令常见）"))
+        if capture:
+            self.print_button_echo(joined)
+            if joined:
+                self.functional_outputs.setdefault(slot, []).append(joined)
+        elif phase == "start":
             self.functional_outputs[slot] = [joined] if joined else []
         elif joined:
             self.functional_outputs.setdefault(slot, []).append(joined)
         audit("functional-test", profile=code, test=key, phase=phase,
               commands=" ; ".join(commands))
-        if code == "REALTEK" and key == "BUTTON" and phase == "stop":
+        if capture and phase == "stop":
             text = "\n".join(self.functional_outputs.get(slot, []))
-            missing = [sig for sig in _BUTTON_SIGNALS if sig not in text]
+            missing = button_missing(text)
             verdict = "FAIL" if missing else "PASS"
+            hits = [_BUTTON_ANSI.sub("", line).strip() for line in text.splitlines()
+                    if _BUTTON_ACTION.search(_BUTTON_ANSI.sub("", line))][:6]
+            self.functional_last[slot] = (
+                f"{stamp} 结束 · 采集 {len(text)} 字符 · 命中 {3 - len(missing)}/3 · "
+                + (" / ".join(hits) if hits else "未读到按键打印"))
             self.functional_verdicts[slot] = {
                 "verdict": verdict, "at": stamp, "by": "MACHINE",
-                "note": ("三行按键打印齐全" if not missing
-                         else "缺少 " + "、".join(missing)),
+                "note": ("三种按键打印齐全（重复打印不影响判定）" if not missing
+                         else "缺少 " + "、".join(_BUTTON_LABEL[key] for key in missing)),
             }
             self.functional_outputs[slot] = []
+            self.button_capture = None
             log_line(self, f"REALTEK 按键测试自动判定 {verdict}："
-                           + ("三行齐全" if not missing else "缺 " + "、".join(missing)))
+                           + ("三种按键齐全" if not missing
+                              else "缺 " + "、".join(missing)))
         elif phase == "start" and key == "USB" and re.search(r"usb|mnt|usb\d", joined, re.I):
             self.functional_verdicts[slot] = {
                 "verdict": "PASS", "at": stamp, "by": "MACHINE",
@@ -1161,12 +1272,34 @@ class Workbench:
                 log_line(self, f"后台任务异常：{type(exc).__name__}: {exc}")
                 self.broadcast_state()
 
+    def button_loop(self) -> None:
+        """按键回显直通：仅在按键测试进行中高频纯读积压并打印到终端。
+
+        独立于每 5 秒的 auto_loop，避免「按了键要等好几秒才看见」；采集任务
+        仍排进 worker 队列，与所有设备命令串行，不并发读 socket。
+        """
+        while True:
+            time.sleep(0.2)
+            if (self.button_capture is None or self.session is None
+                    or self.button_capture_pending
+                    or self._pending_view() is not None
+                    or not self.fast.empty() or not self.work.empty()):
+                continue
+            self.button_capture_pending = True
+            self.work.put(self._capture_button_output)
+
     def auto_loop(self) -> None:
         while True:
             time.sleep(5)
+            if self.session is None:
+                continue
+            if self.button_capture is not None:
+                # 按键打印是异步的，且 Reset 键会触发 reboot 掐断会话。
+                # 期间由 button_loop 高频纯读并实时打印到终端；这里不再排
+                # refresh_state，避免 flash get 吞掉积压的按键打印。
+                continue
             # 队列未清空时跳过本轮刷新，避免采集任务堆积堵住终端命令。
-            if (self.auto_refresh and self.session is not None
-                    and self._pending_view() is None
+            if (self.auto_refresh and self._pending_view() is None
                     and self.fast.empty() and self.work.empty()):
                 self.work.put(lambda: self.refresh_state())
 
@@ -1498,6 +1631,7 @@ def main() -> int:
 
     threading.Thread(target=app.worker_loop, daemon=True).start()
     threading.Thread(target=app.auto_loop, daemon=True).start()
+    threading.Thread(target=app.button_loop, daemon=True).start()
     app.auto_connect()
     startup_log(f"服务已启动 127.0.0.1:{actual_port}（token 持久化，重启后旧窗口仍有效）")
     if not args.no_browser:

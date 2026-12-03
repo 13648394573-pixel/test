@@ -64,6 +64,25 @@ BASE = {
 }
 
 
+#: 2026-12-01 真机瑞昱 consoleset on 后的回显节选：三行按键打印与资料给的
+#: "XXX Button success!" 完全不同，且夹在大量 wlan 重配置日志之间、可重复。
+REALTEK_BUTTON_LOG = "\n".join([
+    "# consoleset on",
+    "tty_name: /dev/ttyp0",
+    "ioctl TIOCCONS: Success",
+    "# WPS button do something for wlan0",
+    "WIFI On/Off button do something",
+    "<subr_wlan_wifi6.c 7495 config_WLAN> config_WLAN WLAN restart 2G+5G all",
+    "wlan0     flash_set:xcap=63",
+    "[set_hapd_cfg][4696] config get fail or NO need to config this item",
+    "wlan1     flash_set:thermalA=255",
+    "4 cpu",
+    "1.Reset button reboot the system",
+    "===> system reboot now",
+    "# WPS button do something for wlan0",
+])
+
+
 class FakeSession:
     """模拟瑞昱 flash get/set；记录所有下发命令。"""
 
@@ -71,6 +90,11 @@ class FakeSession:
         self.values = dict(values)
         self.writes: list[str] = []
         self.closed = False
+        self.pending_output: list[str] = []
+
+    def drain(self, seconds: float = 1.6, quiet: float | None = None) -> str:
+        """模拟按键期间积压在会话缓冲区的异步打印。"""
+        return self.pending_output.pop(0) if self.pending_output else ""
 
     def _reply(self, command: str) -> str:
         parts = command.split()
@@ -240,20 +264,14 @@ class ProductionFlowTests(unittest.TestCase):
         self.assertEqual(led["restore"], ["mpctl led restore"])
         self.assertEqual({t["key"]: t for t in catalog["MTK"]["tests"]}["LED"]["restore"], [])
 
-    def test_functional_run_requires_approval_and_only_uses_profile_commands(self):
+    def test_functional_run_is_immediate_and_uses_only_profile_commands(self):
         app, fake = self.app, self.fake
         app.prepare_functional("REALTEK", "VOICE", "start")
-        pending = app.snapshot()["pending"]
-        self.assertEqual(pending["kind"], "functional")
-        self.assertEqual([c["command"] for c in pending["commands"]], ["mpring 0 1"])
-        self.assertEqual(fake.writes, [], "审核前零下发")
-        self.assertTrue(app.approve(pending["hash"]))
+        self.assertIsNone(app.snapshot()["pending"], "功能测试不应再生成审核挂起")
         self.assertIsNotNone(wait(lambda: "mpring 0 1" in fake.writes))
         self.assertIn("REALTEK:VOICE", app.snapshot()["functional"]["last"])
         app.prepare_functional("REALTEK", "VOICE", "stop")
-        stop = app.snapshot()["pending"]
-        self.assertEqual([c["command"] for c in stop["commands"]], ["mpring 0 0"])
-        self.assertTrue(app.approve(stop["hash"]))
+        self.assertIsNone(app.snapshot()["pending"])
         self.assertIsNotNone(wait(lambda: "mpring 0 0" in fake.writes))
         self.assertIn("mpring 0 0", fake.writes)
 
@@ -263,6 +281,7 @@ class ProductionFlowTests(unittest.TestCase):
         self.assertIsNone(app.snapshot()["pending"])
         app.prepare_functional("REALTEK", "VOICE", "hack")
         self.assertIsNone(app.snapshot()["pending"])
+        self.assertEqual(self.fake.writes, [], "未知方案 / 阶段不得下发任何命令")
         app.set_functional_verdict("REALTEK", "LED", "PASS")
         verdict = app.snapshot()["functional"]["verdicts"]["REALTEK:LED"]
         self.assertEqual(verdict["verdict"], "PASS")
@@ -270,7 +289,7 @@ class ProductionFlowTests(unittest.TestCase):
         app.set_functional_verdict("REALTEK", "LED", "")
         self.assertNotIn("REALTEK:LED", app.snapshot()["functional"]["verdicts"])
 
-    def test_usb_machine_verdict(self):
+    def test_usb_machine_verdict_without_approval(self):
         original = self.fake.console_write
 
         def reply(command, seconds=1.0):
@@ -279,30 +298,32 @@ class ProductionFlowTests(unittest.TestCase):
 
         self.fake.console_write = reply
         self.app.prepare_functional("MTK", "USB", "start")
-        pending = self.app.snapshot()["pending"]
-        self.assertTrue(self.app.approve(pending["hash"]))
+        self.assertIsNone(self.app.snapshot()["pending"])
         found = wait(lambda: self.app.snapshot()["functional"]["verdicts"].get("MTK:USB"))
         self.assertIsNotNone(found)
         self.assertEqual(found["verdict"], "PASS")
         self.assertEqual(found["by"], "MACHINE")
 
-    def _button_round(self, reply_text):
+    def _button_round(self, reply_text, *, drained=False):
         original = self.fake.console_write
 
         def reply(command, seconds=1.0):
             original(command, seconds)
-            return reply_text if command == "consoleset off" else ""
+            return reply_text if command == "consoleset off" and not drained else ""
 
         self.fake.console_write = reply
+        if drained:
+            self.fake.pending_output = [reply_text]
         app = self.app
         app.prepare_functional("REALTEK", "BUTTON", "start")
-        self.assertTrue(app.approve(app.snapshot()["pending"]["hash"]))
+        self.assertIsNone(app.snapshot()["pending"])
         self.assertIsNotNone(wait(lambda: "consoleset on" in self.fake.writes))
+        self.assertEqual(app.button_capture, "REALTEK:BUTTON")
         app.prepare_functional("REALTEK", "BUTTON", "stop")
-        self.assertEqual([c["command"] for c in app.snapshot()["pending"]["commands"]],
-                         ["consoleset off"])
-        self.assertTrue(app.approve(app.snapshot()["pending"]["hash"]))
-        return wait(lambda: app.snapshot()["functional"]["verdicts"].get("REALTEK:BUTTON"))
+        self.assertIsNone(app.snapshot()["pending"])
+        found = wait(lambda: app.snapshot()["functional"]["verdicts"].get("REALTEK:BUTTON"))
+        self.assertIsNone(app.button_capture, "结束后应释放按键采集保护")
+        return found
 
     def test_realtek_button_all_signals_auto_pass(self):
         found = self._button_round(
@@ -312,22 +333,149 @@ class ProductionFlowTests(unittest.TestCase):
         self.assertEqual(found["by"], "MACHINE")
         self.assertNotIn("echo btn_test", " ; ".join(self.fake.writes))
 
+    def test_realtek_button_duplicate_signals_still_pass(self):
+        found = self._button_round(
+            "WPS Button success!\nWPS Button success!\n"
+            "WIFI Button success!\nWIFI Button success!\n"
+            "Reset Button success!\nReset Button success!")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["verdict"], "PASS")
+
+    def test_realtek_button_tolerates_prompt_case_and_ansi(self):
+        found = self._button_round(
+            "# WPS button SUCCESS!\n[BTN] \x1b[32mWIFI Button success!\x1b[0m\n"
+            "Reset BUTTON success!")
+        self.assertIsNotNone(found)
+        self.assertEqual(found["verdict"], "PASS")
+
+    def test_realtek_button_reads_backlog_before_stop_command(self):
+        found = self._button_round(
+            "WPS Button success!\nWIFI Button success!\nReset Button success!",
+            drained=True)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["verdict"], "PASS")
+        self.assertIn("采集", self.app.snapshot()["functional"]["last"]["REALTEK:BUTTON"])
+
+    def test_realtek_button_real_device_log_auto_pass(self):
+        found = self._button_round(REALTEK_BUTTON_LOG, drained=True)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["verdict"], "PASS")
+        self.assertIn("三种按键打印齐全", found["note"])
+        last = self.app.snapshot()["functional"]["last"]["REALTEK:BUTTON"]
+        self.assertIn("命中 3/3", last)
+        self.assertIn("WIFI On/Off button do something", last)
+
+    def test_realtek_button_real_device_missing_wifi_lists_real_line(self):
+        log = "\n".join(line for line in REALTEK_BUTTON_LOG.splitlines()
+                        if "WIFI On/Off button" not in line)
+        found = self._button_round(log, drained=True)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["verdict"], "FAIL")
+        self.assertIn("WIFI On/Off button do something", found["note"])
+
     def test_realtek_button_missing_signal_auto_fail(self):
-        found = self._button_round("WPS Button success!\nReset Button success!")
+        found = self._button_round(
+            "# WPS button do something for wlan0\n1.Reset button reboot the system",
+            drained=True)
         self.assertIsNotNone(found)
         self.assertEqual(found["verdict"], "FAIL")
         self.assertEqual(found["by"], "MACHINE")
-        self.assertIn("WIFI Button success!", found["note"])
+        self.assertIn("WIFI On/Off button do something", found["note"])
 
-    def test_realtek_led_restore_requires_approval(self):
+    def test_realtek_button_survives_reset_reboot_during_capture(self):
+        """Reset 触发 reboot 掐断会话：之前定时采集到的打印仍能判定 PASS。"""
+        app = self.app
+        self.fake.pending_output = [REALTEK_BUTTON_LOG]
+        app.prepare_functional("REALTEK", "BUTTON", "start")
+        app._capture_button_output()
+        self.assertEqual(app.functional_outputs["REALTEK:BUTTON"],
+                         [REALTEK_BUTTON_LOG])
+        # 设备已重启：结束时既无积压回显，consoleset off 也没有回显。
+        app.prepare_functional("REALTEK", "BUTTON", "stop")
+        found = app.snapshot()["functional"]["verdicts"]["REALTEK:BUTTON"]
+        self.assertEqual(found["verdict"], "PASS")
+        self.assertIn("命中 3/3",
+                      app.snapshot()["functional"]["last"]["REALTEK:BUTTON"])
+        self.assertIsNone(app.button_capture)
+
+    # -- 按键回显直通终端操控 ----------------------------------------------
+    @staticmethod
+    def _log_texts(mailbox):
+        texts = []
+        while not mailbox.empty():
+            event = mailbox.get_nowait()
+            if event.get("type") == "log":
+                texts.append(event["text"])
+        return "\n".join(texts)
+
+    def test_button_echo_lines_strip_ansi_prompt_and_blank(self):
+        self.assertEqual(
+            _gui.button_echo_lines(
+                "\x1b[32m# WPS button do something for wlan0\x1b[0m\n#\n\n$  \n"
+                "WIFI On/Off button do something\n"),
+            ["# WPS button do something for wlan0",
+             "WIFI On/Off button do something"])
+
+    def test_button_capture_prints_raw_echo_to_terminal(self):
+        """按键打印不再只静默进判定缓冲：终端操控应逐行看到原文。"""
+        app = self.app
+        mailbox: queue.Queue = queue.Queue()
+        app.subscribers.append(mailbox)
+        app.prepare_functional("REALTEK", "BUTTON", "start")
+        self.assertIn("按键回显直通已开启", self._log_texts(mailbox))
+        self.fake.pending_output = [REALTEK_BUTTON_LOG]
+        app._capture_button_output()
+        logs = self._log_texts(mailbox)
+        self.assertIn("[按键回显]", logs)
+        self.assertIn("[按键回显] WIFI On/Off button do something", logs)
+        self.assertIn("[按键回显] 1.Reset button reboot the system", logs)
+        self.assertIn("[按键回显] ===> system reboot now", logs)
+        self.assertIn(REALTEK_BUTTON_LOG,
+                      app.functional_outputs["REALTEK:BUTTON"],
+                      "终端打印不能吞掉判定用的原文")
+
+    def test_terminal_btn_command_prints_pending_echo(self):
+        app = self.app
+        mailbox: queue.Queue = queue.Queue()
+        app.subscribers.append(mailbox)
+        self.fake.pending_output = [
+            "WIFI On/Off button do something\n# WPS button do something for wlan0\n"]
+        app.run_command("btn", "btn-echo-1")
+        logs = self._log_texts(mailbox)
+        self.assertIn("[按键回显] WIFI On/Off button do something", logs)
+        self.assertIn("[按键回显] # WPS button do something for wlan0", logs)
+        self.assertNotIn("未读到", logs)
+        self.assertEqual(self.fake.writes, [], "读取回显不得下发任何设备命令")
+
+    def test_terminal_btn_command_explains_empty_read(self):
+        app = self.app
+        mailbox: queue.Queue = queue.Queue()
+        app.subscribers.append(mailbox)
+        app.run_command("btn", "btn-echo-2")
+        self.assertIn("本次未读到设备打印", self._log_texts(mailbox))
+
+    def test_button_capture_stops_after_session_loss(self):
+        """Reset 触发 reboot 掐断会话：停止高频轮询并给出可操作提示。"""
+        app = self.app
+        mailbox: queue.Queue = queue.Queue()
+        app.subscribers.append(mailbox)
+        app.prepare_functional("REALTEK", "BUTTON", "start")
+        self._log_texts(mailbox)
+
+        def broken(*_args, **_kwargs):
+            raise OSError("telnet closed by reboot")
+
+        self.fake.drain = broken
+        app._capture_button_output()
+        self.assertIsNone(app.button_capture)
+        self.assertFalse(app.button_capture_pending)
+        self.assertIn("设备会话已断开", self._log_texts(mailbox))
+
+    def test_realtek_led_restore_runs_without_approval(self):
         app = self.app
         app.prepare_functional("REALTEK", "LED", "restore")
-        pending = app.snapshot()["pending"]
-        self.assertEqual([c["command"] for c in pending["commands"]],
-                         ["mpctl led restore"])
-        self.assertEqual(self.fake.writes, [], "审核前零下发")
-        self.assertTrue(app.approve(pending["hash"]))
-        self.assertIsNotNone(wait(lambda: "mpctl led restore" in self.fake.writes))
+        self.assertIsNone(app.snapshot()["pending"])
+        self.assertIn("mpctl led restore", self.fake.writes)
 
     # -- 原始回显通道（开关可控） ------------------------------------------
     def test_terminal_reveal_switch_controls_plaintext(self):

@@ -46,6 +46,11 @@ class LogicalField(str, Enum):
     PRODUCT_DATE = "PRODUCT_DATE"
     PORT_LINK = "PORT_LINK"                # 功能观测：网口速率（多行回显）
     USB_MOUNT = "USB_MOUNT"                # 功能观测：U 盘挂载点（多行回显）
+    # 以下为只读观测字段：资料只给「读取」不给「写入」，不参与写入比对。
+    PON_DETECT_CONTROL_FLAG = "PON_DETECT_CONTROL_FLAG"          # 瑞昱 PON 探测总开关
+    PON_DETECT_AVAILABLE_GPON_FLAG = "PON_DETECT_AVAILABLE_GPON_FLAG"
+    PON_DETECT_AVAILABLE_EPON_FLAG = "PON_DETECT_AVAILABLE_EPON_FLAG"
+    FACTORY_INFO = "FACTORY_INFO"          # 海思 factory.txt 整份产测信息（多行回显）
 
 
 #: 需要凭据系统注入、不得写入计划快照明文的字段。
@@ -73,8 +78,14 @@ HEX_FIELDS = frozenset({
     LogicalField.GPON_SN_HEX,
 })
 
-#: 多行功能观测字段，不参与「写入值 == 回读值」的逐字段比对。
-FUNCTION_READ_FIELDS = frozenset({LogicalField.PORT_LINK, LogicalField.USB_MOUNT})
+#: 多行 / 只读观测字段，不参与「写入值 == 回读值」的逐字段比对。
+FUNCTION_READ_FIELDS = frozenset({
+    LogicalField.PORT_LINK, LogicalField.USB_MOUNT,
+    LogicalField.PON_DETECT_CONTROL_FLAG,
+    LogicalField.PON_DETECT_AVAILABLE_GPON_FLAG,
+    LogicalField.PON_DETECT_AVAILABLE_EPON_FLAG,
+    LogicalField.FACTORY_INFO,
+})
 
 #: 参与「写入后回读比对」的标识字段。
 IDENTITY_FIELDS = tuple(

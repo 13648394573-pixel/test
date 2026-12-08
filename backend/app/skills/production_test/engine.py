@@ -356,6 +356,9 @@ def compare(profile: VendorProfile,
         item = FieldComparison(field, _display(field, want), _display(field, got), "MISSING")
         if spec is None:
             item = FieldComparison(field, _display(field, want), _display(field, got), "MISSING", "该方案没有此字段的回读命令")
+        elif not spec.command:
+            item = FieldComparison(field, _display(field, want), _display(field, got), "MISSING",
+                                   "资料未提供该项回读命令，需人工确认")
         elif got is None or got == "":
             item = FieldComparison(field, _display(field, want), _display(field, got), "MISSING", "未采集到回显")
         elif not spec.verified:

@@ -120,6 +120,8 @@ CAT_ALLOWED = frozenset({
     "cat /sys/class/net/br0/address",
     "cat /etc/deviceParaStatic.conf", "cat /etc/deviceParastatic.conf",
     "cat /usr/local/factory/defaultconfig.xml",
+    # 海思产测资料里的 SSID / WPA / 生产日期回读；纯 cat + grep，不改文件。
+    "cat /usr/local/factory/factory.txt",
 })
 STATUS_KEYS = ("HW_HWVER", "LAN_IP_ADDR", "LAN_DHCP", "WAN_MODE")
 

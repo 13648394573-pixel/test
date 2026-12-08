@@ -15,6 +15,8 @@
   不下发、不编造；
 * ``default cs`` / ``reboot`` / ``restore`` 等生效类命令只作为提示，不自动执行；
   由独立的「恢复出厂」按钮经按钮审核后下发（真机实测 reboot 后可能失联 >5 分钟）；
+  「重启（reboot）」按钮同样走按钮审核，命令按方案资料取、缺失回退通用 ``reboot``，
+  下发后由后台线程自动重连确认；
 * 每条写入命令都带自己的回读命令，写后逐键比对；模板保留下来用于按基线回滚。
 
 安全红线：用户输入先按 ``fields.assert_safe`` 校验原始值再规范化；渲染后的
@@ -39,6 +41,7 @@ from app.skills.production_test.profiles import get_profile, list_profiles
 LABELS = {
     "sn": "SN", "mac": "MAC", "ssid": "SSID 2.4G", "ssid_5g": "SSID 5G",
     "vendor_id": "厂商 ID", "customer_code": "客户代码", "model": "型号",
+    "auid_sn": "auid.sn",
     "web_user": "普通用户名", "web_password": "普通用户口令",
     "admin_user": "超级用户名", "admin_password": "超级用户口令",
 }
@@ -50,6 +53,7 @@ FORM_FIELDS = {
     "vendor_id": F.VENDOR_ID,
     "customer_code": F.CUSTOMER_CODE,
     "model": F.PRODUCT_CLASS,
+    "auid_sn": F.GPON_SN_HEX,
     "web_user": F.WEB_USER,
     "web_password": F.WEB_PASSWORD,
     "admin_user": F.ADMIN_USER,
@@ -70,7 +74,7 @@ CREDENTIAL_KEYS = tuple(key for group in CREDENTIAL_GROUPS for key in group)
 TARGET_FIELDS = frozenset({
     F.SERIAL_NUMBER, F.GPON_SN, F.MAC, F.OUI, F.EPON_MAC, F.GPON_SN_HEX,
     F.SSID_2G, F.SSID_5G, F.CUSTOMER_CODE, F.VENDOR_ID, F.PRODUCT_CLASS,
-    F.WEB_USER, F.WEB_PASSWORD, F.ADMIN_USER, F.ADMIN_PASSWORD,
+    F.MANUFACTURER, F.WEB_USER, F.WEB_PASSWORD, F.ADMIN_USER, F.ADMIN_PASSWORD,
 })
 
 _PLACEHOLDER = re.compile(r"\{([A-Z][A-Z0-9_]*)\}")
@@ -141,6 +145,9 @@ class FormPlan:
     commit_hint: tuple[str, ...]
     quirks: tuple[str, ...]
     credentials_included: bool = False
+    #: ``(写入步骤序号, 固定命令)``：资料给出的前置命令，按序号交错下发。
+    #: 序号等于「它前面已生成的写入步骤数」，因此会在对应写入命令之前执行。
+    pre_steps: tuple[tuple[int, str], ...] = ()
 
     @property
     def commands(self) -> tuple[str, ...]:
@@ -163,6 +170,7 @@ class FormPlan:
                      else "留空，保持设备现值（不下发任何口令类命令）"),
             "自动派生": "  |  ".join(f"{k}={v}" for k, v in self.derived.items()),
             "写入条数": str(len(self.steps)),
+            "前置命令": f"{len(self.pre_steps)} 条（资料固定值，不含工单输入；见审核清单）",
             "保持不变": f"{len(self.skipped)} 条（版本 / WPA / 未填写的账号口令等不下发）",
             "生效步骤": "；".join(self.commit_hint) + "（不自动执行；请用『恢复出厂』按钮审核后下发）",
             "风险": "改写设备标识；写入后请核对结果表，必要时重新生成计划覆盖",
@@ -221,13 +229,22 @@ def build_plan(profile_code: str, raw: Mapping[str, Any]) -> FormPlan:
         F.VENDOR_ID: form["vendor_id"],
         F.CUSTOMER_CODE: form["customer_code"],
         F.PRODUCT_CLASS: form["model"],
+        # 海思 sysinfo.manufacturer 与 vendor_id 是同一个厂商 ID 的两处写入。
+        F.MANUFACTURER: form["vendor_id"],
     }
+    # auid.sn 允许与「厂商 ID + MAC」派生值不同：填了就用操作者给的值覆盖派生。
+    if "auid_sn" in form:
+        expected[F.GPON_SN_HEX] = form["auid_sn"]
     for key in CREDENTIAL_KEYS:
         if key in form:
             expected[FORM_FIELDS[key]] = form[key]
 
     # 表单通道：口令保留在进程内存里用于渲染命令，绝不进入对外快照。
     ctx = build_context(expected, profile, inject_sensitive=True)
+    if F.GPON_SN_HEX in expected:
+        compact = normalize(F.GPON_SN_HEX, expected[F.GPON_SN_HEX])
+        ctx["GPON_SN_HEX_BYTES"] = " ".join(
+            f"0x{compact[i:i + 2]}" for i in range(0, len(compact), 2))
     derived = {
         key: ctx[key]
         for key in ("GPON_SN", "OUI", "EPON_MAC", "MAC_COLON",
@@ -237,10 +254,25 @@ def build_plan(profile_code: str, raw: Mapping[str, Any]) -> FormPlan:
 
     steps: list[FormStep] = []
     skipped: list[str] = []
+    pre_steps: list[tuple[int, str]] = []
+    pending_pre: list[str] = []
     for step in profile.writes:
-        if step.field is None or step.field not in TARGET_FIELDS:
-            name = step.field.value if step.field else "无字段"
-            skipped.append(f"{name}: 非表单字段，保持设备现值")
+        if step.field is None:
+            # 资料固定前置命令（echo factory.txt / 补 customer_code 节点）：不含
+            # 占位符与换行，绑定到紧随其后的写入步骤；该写入被跳过时一并跳过，
+            # 避免「没写超级账号却仍往 factory.txt 追加行」。它们来自已审核
+            # 资料、不拼任何工单取值，所以不套用「用户输入注入」校验。
+            if (step.phase == "PRE_WRITE" and step.command.strip()
+                    and not _PLACEHOLDER.search(step.command)
+                    and "\n" not in step.command):
+                pending_pre.append(step.command.strip())
+            else:
+                skipped.append("固定前置步骤: 含占位符或多行，未纳入表单计划")
+            continue
+        waiting = pending_pre
+        pending_pre = []
+        if step.field not in TARGET_FIELDS:
+            skipped.append(f"{step.field.value}: 非表单字段，保持设备现值")
             continue
         names = _PLACEHOLDER.findall(step.command)
         if len(names) != 1 or names[0] not in ctx or not ctx[names[0]]:
@@ -251,6 +283,8 @@ def build_plan(profile_code: str, raw: Mapping[str, Any]) -> FormPlan:
         command = step.command.format(**ctx)
         if _UNSAFE_COMMAND.search(command):
             raise FormError(f"{step.field.value}: 命令含不安全字符")
+        for text in waiting:
+            pre_steps.append((len(steps), text))
         target_value = ctx[names[0]]
         read_command, read_extract = _read_spec(profile, step.field, command)
         steps.append(FormStep(
@@ -279,6 +313,7 @@ def build_plan(profile_code: str, raw: Mapping[str, Any]) -> FormPlan:
         commit_hint=tuple(item.command for item in profile.commit),
         quirks=tuple(profile.quirks),
         credentials_included=any(key in form for key in CREDENTIAL_KEYS),
+        pre_steps=tuple(pre_steps),
     )
 
 
@@ -368,3 +403,57 @@ def functional_commands(code: str, key: str, phase: str) -> tuple[str, ...]:
     else:
         commands = item.restore
     return tuple(text.strip() for text in commands if text.strip())
+
+
+#: 「设备重启」回退命令：方案资料未给出 reboot 时使用通用写法。
+REBOOT_FALLBACK = "reboot"
+#: 只认资料里独立的 reboot 条目（``reboot`` / ``reboot -f``），其它命令一律不匹配。
+_REBOOT_STEP = re.compile(r"^reboot(?:\s|$)")
+#: 命令里出现 shell 元字符即视为不安全，不允许下发。
+_REBOOT_UNSAFE = re.compile(r"[;`$()|><\n\r\\]")
+
+
+def reboot_command(profile: Any) -> tuple[str, str]:
+    """取该方案资料的「设备重启」命令，返回 ``(命令, 来源说明)``。
+
+    三套方案的资料写法不同：瑞昱在 ``commit`` 末尾、海思在 ``factory_mode``
+    序列里都写了 ``reboot``；MTK 资料未给 reboot，回退通用 ``reboot``。
+    命令只从已审核 ``VendorProfile`` 的条目里取，绝不接受前端传入的字符串。
+    """
+    for group, group_name in ((profile.factory_mode, "factory_mode 序列"),
+                              (profile.pre_write, "写入前置序列"),
+                              (profile.writes, "写入序列"),
+                              (profile.commit, "生效序列")):
+        for step in group:
+            text = (step.command or "").strip()
+            if not text or _REBOOT_UNSAFE.search(text) or not _REBOOT_STEP.match(text):
+                continue
+            note = step.note or "资料 reboot 条目"
+            return text, f"{group_name}：{note}"
+    return REBOOT_FALLBACK, "方案资料未提供 reboot，回退通用 reboot"
+
+
+def read_catalog() -> dict[str, Any]:
+    """三套方案的读取指令目录，供「终端操控」的读取指令折叠表渲染。
+
+    命令全部来自已审核 ``VendorProfile.reads``；页面只展示与执行，不允许前端
+    传任意命令字符串。每条只带本方案自己的命令，页面不得再拼接跨方案
+    「常用指令」，否则切换方案后会串台。
+
+    - ``verified=False``：资料未验证，页面标注「资料未验证」，不得据此判 PASS；
+    - ``command`` 为空字符串：资料该项留空（如 MTK 读取普通用户名），
+      页面显示「资料未提供，待补」且不提供执行按钮。
+    """
+    out: dict[str, Any] = {}
+    for profile in list_profiles():
+        reads = [{"field": spec.field.value,
+                  "command": spec.command,
+                  "verified": spec.verified}
+                 for spec in profile.reads]
+        out[profile.code] = {
+            "name": profile.name,
+            "reads": reads,
+            "count": len(reads),
+            "pending": sum(1 for item in reads if not item["command"]),
+        }
+    return out

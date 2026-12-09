@@ -409,7 +409,7 @@ app-src\backend\.venv\Scripts\python.exe tools\workbench_console.py
 
 - 表单从 6 项扩为 **7 项必填 + 4 项可选**：新增 `型号`（`F.PRODUCT_CLASS`）必填；新增 `普通用户名 / 普通用户口令`、`超级用户名 / 超级用户口令` 两组可选账号口令（必须成对，留空则保持设备现值、不下发口令类命令）。
 - 型号在瑞昱方案对应 **3 个物理键**：`HW_CWMP_PRODUCTCLASS` / `GPON_ONU_MODEL` / `EPON_EXTONU_MODEL`，逐键写入、逐键 `flash get` 回读；海思写 `sysinfo.equipment_id`，MTK 写 `prolinecmd productclass`。型号与其他必填项一样手填，不由 SN / MAC 推导。
-- 账号口令落到各方案既有模板：瑞昱 `NORMAL_NAME/NORMAL_PASSWORD/SUPER_NAME/SUPER_PASSWORD`，海思 `default.username/userpwd/adminusername/adminuserpwd`，MTK `webAccount/webpwd`（MTK 资料**没有**超级账号写入命令，会自动跳过并在 `skipped` 里说明）。
+- 账号口令落到各方案既有模板：瑞昱 `NORMAL_NAME/NORMAL_PASSWORD/SUPER_NAME/SUPER_PASSWORD`，海思 `default.username/userpwd/adminusername/adminuserpwd`（口令字段值一律走占位符 `{ADMIN_USER}` / `{ADMIN_PASSWORD}`，真实口令由本机 keyring 或 `TW_HISI_*` 环境变量注入，仓库与文档内不落明文），MTK `webAccount/webpwd`（MTK 资料**没有**超级账号写入命令，会自动跳过并在 `skipped` 里说明）。
 - `fields.py` 新增 `CREDENTIAL_FIELDS` 与 `_SAFE_CREDENTIAL`：口令允许 `! # * + = / ? ~` 等常见字符，仍禁止空格、引号、反斜杠、反引号、``$ & ; | ( ) < >`` 等 shell 元字符；先验原始输入再规范化。
 - `engine.build_context()` 新增 `inject_sensitive=False` 关键字参数：**默认行为不变**（`build_write_plan` 与所有离线计划快照仍把敏感字段替换为 `CREDENTIAL_PLACEHOLDER`）；仅 `production_form.build_plan` 用 `inject_sensitive=True`，让操作者填写的口令留在 Workbench 进程内存里用于渲染命令与逐键回读比对。
 - 口令对外**一律脱敏**：`FormStep` 增加 `sensitive` / `masked_command()` / `masked_rollback_command()` / `display_value()`；审核弹窗、SSE 状态快照、结果表、回滚清单、日志、审计都显示 `<REDACTED>`。`workbench_console.scrub_text()` 增加写入命令形式的兜底脱敏（`flash set NORMAL_PASSWORD xxx` / `hi_cfm set default.userpwd xxx` / `prolinecmd webpwd set xxx`），且只作用于写入命令行，不误伤 `grep aucUserAccountPassword` 这类只读命令。
@@ -419,7 +419,7 @@ app-src\backend\.venv\Scripts\python.exe tools\workbench_console.py
 
 - 此前 `default cs` / `reboot` / `restore` 只作为 `commit_hint` 提示、从不自动执行（§8 真机实测 reboot 后首次 telnet 恢复 >5 分钟）。现在写入完成、逐键回读之后，可用独立按钮 `恢复出厂（使写入生效）` 下发，按钮仅在 `production_result` 存在且设备在线时可用。
 - 仍走**按钮审核**：`kind=factory_reset` 的弹窗列出逐条生效命令（来自已审核的 `VendorProfile.commit`）、影响范围、重连与回滚说明，确认按钮为红色「确认恢复出厂」；`preview_hash` 校验、120s 失效、错 hash 拒绝、取消零下发全部沿用。
-- 旁边「跳过 reboot」勾选可只下发 `flash default cs`（瑞昱）而不重启；默认包含 reboot。审核前零下发；`reboot` 之后立即 `break`，不再向半死 socket 发任何命令。
+- 生效命令一律按 `VendorProfile.commit` 全量下发（含 reboot），不再提供「跳过 reboot」勾选；审核前零下发；`reboot` 之后立即 `break`，不再向半死 socket 发任何命令。
 - 执行后**主动关闭会话并标记未连接**（不自动重连），页面显示下发条数与「请手动重连后复核写入值」。若 `flash default cs` 重置了 cs 区的 `LAN_IP_ADDR` / `LAN_DHCP`，需在管理 IP 下拉里改地址再连。
 - 审核预览按方案写明风险：瑞昱 `default cs` 只动 cs 区、不冲掉 hs 区产测值（H1 已实测）；海思 `hi_cfm test restore` 与 MTK `prolinecmd restore default` **尚未真机验收**，且 MTK 的 `romfileselect` 错值会改变整机默认配置。
 
@@ -674,3 +674,149 @@ WIFI On/Off button do something
 - 前端 jsdom：DOM `90 ids / 83 refs` 0 缺失、JS 语法 OK、`render()` 正常、`btnReadEcho` 点击确实 POST `/api/command` 且 `line=btn`、`[按键回显]` 日志能追加进终端框。
 - 干净重启：优雅关闭 3 个残留实例后，仅以 `--port 8765 --no-browser` 启动一个；`%TEMP%\tw-gui.port` 恢复为 `8765|<稳定 token>`，`/api/state` HTTP 200、`connected=true / online=true / uid=0(root) / pending=None`。**零设备写入**，未下发任何 `flash set` / 恢复出厂 / reboot；真机按键动作留给操作者在窗口里执行。
 - 操作顺序：先 F5 刷新已开窗口 → 点「连接设备」（如已断开）→ 按键测试点「开始测试」→ 按下面板 WPS / WIFI / Reset → 回显实时出现在「终端操控」；Reset 会触发 reboot 断开会话，属正常现象，结束后按需重新连接。
+
+## 23. 十点改造：读取指令表 / 输入记忆 / 海思产测模式 / 网页升级评估（2026-12-08）
+
+### 23.1 用户十点需求与四项确认
+
+用户一次性给出 10 点改造；按「信息不足的地方问我，不要乱编」先确认歧义，用户选定：
+
+| 歧义点 | 用户选择 |
+| --- | --- |
+| 第 3 点「每个产测指令记住三个刚输入的信息」 | **每个输入框记 3 个值**（`localStorage` + `<datalist>`，可自行清除） |
+| 第 5 点海思 telnet 凭据 | **常用凭据下拉一键填**，不动瑞昱 / MTK |
+| 第 8 点海思进入产测模式 | **独立按钮手动点一次**，不自动串进写入流程（**该约定已于第 24 节按要求取消，改为写入 / 测试前自动探测**） |
+| 第 7 点海思回读不一致 | **海思全部只记录不判定**（`MANUAL` / `RECORD`，人工复核） |
+
+### 23.2 已落地的改动（第 1、2、3、5、6、7、8、9、10 点）
+
+**资料层** `backend/app/skills/production_test/profiles.py`
+
+- 瑞昱 BUTTON `start` 改为 `("consoleset on", "echo btn_test 1 > /var/run/systemd.fifo")` —— 用户确认此前不出现 `Button success!` 的根因是没完全进入按键测试，而非判定信号错误；判定恢复为**只认** `WPS / WIFI / Reset Button success!`，`do something` / `reboot the system` 不再 PASS。
+- 海思 `pre_write=()`，固定前置命令改挂到对应写入步骤之前（写入被跳过时一并跳过前置，避免空凭据仍下发 echo）：超级账号口令前两条 `echo adminusername={ADMIN_USER}` / `echo  adminuserpwd={ADMIN_PASSWORD}`（模板只含占位符，由 `production_form.build_plan` 用填单值渲染后才下发；占位符缺值或值含危险字符则整条跳过并记 `skipped`，不会把 `{...}` 原样发到设备）；客户代码前 `cp -p sysinfo.xml.bak`、`if ! grep -q '<customer_code[ >]' …` / `sed -i` / `fi`、`hi_cfm get sysinfo.customer_code`。
+- 海思 `EPON_MAC` 回读改为 `hi_cfm get sysinfo.llid0_mac`；`MANUFACTURER` 与厂商 ID 同步；LED 补 `restore=("hi_cfm test led auto",)`。
+- `VendorProfile` 新增 `factory_mode`：海思为 `hi_cfm set sysinfo.factory 1` + `reboot`；`quirks` 记录固件回读缺陷与「只记录不判定」。
+
+**计划层** `tools/production_form.py`
+
+- `auid_sn` 成为独立表单字段，可覆盖「厂商 ID + MAC」派生值；`TARGET_FIELDS` 加入 `MANUFACTURER`，`expected` 同步厂商 ID。
+- `FormPlan.pre_steps: tuple[tuple[int, str], ...]`：固定前置命令用 `pending_pre` 绑定到紧随其后的写入步骤序号，服务端按序号交错下发；`preview()` 增加「前置命令」。
+- 新增 `read_catalog()`：把三套 `Profile.reads` 导出为 `{code: {name, reads:[{field, command, verified}]}}`，供前端折叠表使用。
+
+**服务端** `tools/workbench_gui_server.py`
+
+- `credential_presets()`：只回账号（瑞昱 / MTK `supertelnet`、海思 `root`），口令不再随页面下发，只能由环境变量 `TW_REALTEK_PASSWORD` / `TW_HISI_PASSWORD` 或本机 keyring 记住值提供；缺失时条目带 `hint="凭据缺失，请录入"` 且口令为空，**不回退默认口令**。`snapshot()` 新增 `credential_presets` / `read_catalog` / `factory_mode_ready` / `factory_mode_wait`。
+- `execute_production()`：按 `plan.pre_steps` 交错下发固定命令；海思 `record_only` → `verdict="MANUAL"`、每行 `status="RECORD"`、`note="固件回读缺陷 · 只记录，由人工复核"`；未确认产测模式只提示不阻断。
+- 新增 `prepare_factory_mode()` / `execute_factory_mode()` / `_reconnect_after_factory_mode()` 与 `POST /api/production/factory-mode`：按钮审核后下发 `factory 1` + `reboot`，关闭会话，后台最长 5 分钟自动重连，成功后 `factory_mode_ready=True`。服务重启后该标志归零，需重新点一次。
+- 按键判定恢复 `_BUTTON_SUCCESS = re.compile(r"button\s+success", re.I)`，只认三行 `Button success!`。
+
+**前端** `tools/workbench_gui.html`
+
+- 第 1 点：删除「快捷指令」chips，改为 `<details id="readFold">` 读取指令折叠表；4 条原快捷指令保留为「常用」组，其余按当前方案从 `S.read_catalog` 生成（瑞昱 19 / 海思 20 / MTK 19 条），每行「执行」走 `/api/command` 下发只读命令。
+- 第 2 点：高对比 `::selection` + 浮动 `#selTip`（mouseup / Shift+方向键），显示「已选中 N 字符 · M 行」；日志区单独用青色高亮。
+- 第 3 点：客户代码 `例 factory`、MAC 瑞昱 / MTK `例 60D2DDXXXXXX`、海思切 `例 60:D2:DD:XX:XX:XX`、型号提示词删除；12 个产测输入框各记最近 3 个值（`tw-prod-history-v1`），提供「清除输入记忆」。
+- 第 5 点：`credPreset` 常用凭据下拉一键填入账号 / 口令；连接说明补充两套凭据与 `su` 提权差异。
+- 第 6 / 8 点：海思专属 `prodAuidSn` 输入框、`btnFactoryMode` 独立按钮、`factoryModeTip` 状态提示，随方案切换显示 / 隐藏。
+- 第 7 点：结果表支持 `MANUAL` 标题与 `RECORD` 行样式；审核弹窗对 `factory_mode` 显示专用标题与「批准进入产测模式并重启」。
+- 第 9 点：功能测试框按 `restore` 渲染「恢复正常」按钮，海思 LED 走 `hi_cfm test led auto`、免审核。
+
+**终端白名单** `tools/workbench_console.py`：`CAT_ALLOWED` 增加 `cat /usr/local/factory/factory.txt`，让折叠表里 5 条海思资料回读（`ssidname` / `ssidpwd` / `ssidname5g` / `ssidpwd5g` / `productdate`）能真正执行；纯 cat + grep，不新增写入语义。
+
+### 23.3 校验中发现并修复的三个真实缺陷
+
+1. **读取指令表 5 条海思命令会被门控拒绝**：离线逐条跑 `assert_console_read()` 发现 `cat /usr/local/factory/factory.txt | grep …` 不在 `CAT_ALLOWED`；已放行并在 `test_read_catalog_lists_profile_reads()` 加「每条 reads 必须通过白名单」的回归断言。
+2. **拖拽选中高亮被旧规则覆盖**：文件末尾仍有 `::selection{background:var(--blue-soft);color:var(--ink)}`，同优先级后写覆盖新增高对比样式；已删除该行。
+3. **输入记忆只存不显示**：`renderMemory()` 拼出 `histprodCustomer`，而实际 datalist 是 `histProdCustomer`，大小写不匹配导致 12 个下拉全空；新增 `histList(id)` 统一首字母大写后修复。
+
+### 23.4 验证结果
+
+- 后端 / 计划层离线回归 `tools/test_production_form.py + tools/test_production_flow.py`：**67 passed**（3.45s）；`py_compile` 四个改动文件 OK；`git diff --check`（内外两仓库）OK。
+- 前端：111 个 DOM id 无重复、90 个 `$()` 引用 0 缺失、12 个 `list=` 引用齐全、CSS 变量无未定义（`--d` 由 JS 动态设置且有 fallback）、JS 语法 OK；jsdom 运行时 **34 项检查全绿**（折叠表 23 行 / 点执行下发 / 选中提示 / 记忆 3 值 + 清除 / 凭据下拉 / 海思字段与按钮 / 产测模式 API / LED restore / 按键前置命令 / auid.sn 提交 / MANUAL 结果表）。
+- 服务：优雅关闭旧实例（pid 32060）后，仅以 `--port 8765 --no-browser` 启动一个新实例（pid 22292）；`/api/state` 确认 `connected=true / online=true / pending=None`、`factory_mode_ready=false / wait=false`、两组凭据预设、`read_catalog` 三套齐全、海思 `hi_cfm get sysinfo.llid0_mac` 与 LED `hi_cfm test led auto`、瑞昱按键 `echo btn_test 1 > /var/run/systemd.fifo` 均已生效；服务提供的页面为新版（含 `readFold` / `histProdSn` / `btnFactoryMode` / `histList`，无旧 chips、无旧淡色选中规则）。
+- **零设备写入**：本轮全部为本地文件改动、离线测试与只读 HTTP 探测，未下发任何 `flash set` / 产测写入 / 恢复出厂 / reboot。已开窗口需 F5 刷新。
+
+### 23.5 第 4 点：网页升级可行性评估（结论：技术可行，但不能直接做，缺设备 Web 契约）
+
+**本机 / 项目现状（只读核查）**
+
+- 升级包确实存在且是「网页升级」专用格式：`D:/Desktop/2026/测试专用-勿删/BT-716XR-9607C_...-网页升级文件-V1.7.2-241220.tar`（14,284,800 字节）与 `V1.7.1-250909-WebUpgrade.tar`。两者内容均为 `fwu.sh`(5KB) + `uImage`(3.3MB) + `rootfs`(~11MB) + `fwu_ver` + `hw_ver` + `md5.txt`。
+- `fwu.sh` 会校验 `md5.txt` 与 `HW_HWVER`（不一致直接 `exit 1`），再把 `uImage` / `rootfs` 写进 `/dev/mtd` 的 kernel / rootfs 分区（双镜像 `image 0/1`），最后重启。**这是直写分区的高危操作，失败可能变砖**。
+- 设备 Web 在线：`http://192.168.1.1/` 返回 `302 → /webcmcc/index.html`，`Server: HSANHomeGateway`，登录页 `WEB Login`，表单 `loginform`。登录不是普通表单提交，而是 AJAX POST 到 `/aoaform/web_login_exe`（`useradmin`）或 `/boaform/web_login_exe`（其它账号），口令经 `aes_1.js` 的 `encryted_pwd()` 加密；有「仅允许一个用户登录」「三次错误锁一分钟」限制。
+- 常见升级页猜测路径（`/cgi-bin/upgrade.cgi`、`/upgrade.html`、`/webcmcc/upgrade.html`）均未登录时返回 404，无法据此确定上传入口。
+- 后端已有 `app/local_runner/onu_web/`（`NeutralPlaywrightSurface` + `ONUWebAdapter`），venv 内 **Playwright / requests / httpx 均已安装**，具备「浏览器登录 + 页面操作 + 截图脱敏」能力；但它面向华为风格 `.asp` 页面（`status_wan.asp` / `contentIframe`），**只做 WAN 状态与 ping，没有文件上传 / 固件升级动作，也没有接入桌面工作台 GUI 服务**。GUI 服务端目前只有 telnet 会话，`urllib.request` 仅用于本机健康探测，没有到设备 Web 的客户端。
+- 资料里另有 OLT 侧 TFTP 升级（`file download version-ru … tftp` / `remote-unit update-and-reboot`），属于用户明确排除的组播 / 局端方式。
+
+**缺口（不做这些就无法安全实现）**
+
+1. 设备 Web 管理员账号 / 口令，以及登录后的菜单中「版本升级 / 固件升级」页面 URL；
+2. 上传请求契约：是 multipart 表单还是自定义 CGI / AJAX、文件字段名、是否带 CSRF token / 一次性 nonce、是否只收 `.tar`；
+3. 升级过程状态查询方式、是否自动重启、重启后管理 IP / 凭据是否变化、版本回读命令（可用现有读取指令表）；
+4. 目标机型与 `hw_ver` 是否匹配当前设备（不匹配会被 `fwu.sh` 拒绝；强行跳过校验风险极高）；
+5. 失败回退路径：双镜像切换 / U-Boot / 串口恢复是否可用，以及升级前配置备份与恢复方式。
+
+**建议分期（待用户确认后再动代码）**
+
+- **阶段 0（零写入探查）**：用 Playwright + 用户提供的 Web 凭据登录，只读枚举菜单与升级页，导出「URL / 表单字段 / 请求样例 / 页面截图」报告；或由用户提供一次手工网页升级的浏览器抓包（HAR）与录屏。
+- **阶段 1（离线可验证）**：实现本地升级包校验（tar 完整性、`md5.txt`、`fwu_ver`、`hw_ver`）、升级按钮与**独立高危审核弹窗**、dry-run 模式（只准备不提交）、配置备份；不接触设备。
+- **阶段 2（真机）**：二次确认后上传，轮询进度、重启后自动重连、版本回读比对、失败告警与回退；与现有产测写入审核门控同级或更严。
+
+**结论**：网页升级在技术上可实现（本机有包、有 Playwright、设备 Web 在线），但当前工作台没有到设备 Web 的链路，且登录加密 / 上传接口 / 状态与回退契约全部未知；按「不要乱编」原则，本轮**不实现、不猜接口、不上传任何文件**。需用户提供上述 1–3 项信息或授权一次只读登录探查后再进入阶段 0。
+
+### 23.6 状态
+
+- 改动共 7 个文件（外层 `tools/` 6 个 + 内层 `profiles.py`），**均未 commit / push**（用户本轮未要求）。
+- 待用户：F5 刷新桌面窗口；按第 10 点在瑞昱真机重新跑按键测试（先「开始测试」，再按 WPS / WIFI / Reset，终端应实时打印 `Button success!` 三行并自动 PASS）；海思写入 / 功能测试会自动探测 `sysinfo.factory`，为 0 时自动进入并重连后自动继续（详见第 24 节）；第 4 点按上述缺口给信息或授权探查。
+
+## 24. 取消人工阻断：海思产测模式改为自动探测 + 自动进入（2026-12-08）
+
+### 24.1 需求
+
+取消「必须人工点『进入产测模式』才算就绪」的阻断：生产写入与功能测试 start 阶段在需要产测模式时自动探测 `hi_cfm get sysinfo.factory` —— 返回 `0` → 下发 `hi_cfm set sysinfo.factory 1` 进入产测模式（沿用 `reboot` + 后台自动重连确认）后继续原操作；返回 `1` → 不下发任何指令直接继续。结束 / 恢复正常命令不受任何阻断。
+
+### 24.2 实现（`tools/workbench_gui_server.py`）
+
+- 新增常量与解析：`FACTORY_FLAG_READ = "hi_cfm get sysinfo.factory"`、`FACTORY_FLAG_ENTER = "hi_cfm set sysinfo.factory 1"`、`FACTORY_AUTO_MAX_DEPTH = 2`；`parse_factory_flag(raw)` 剥 ANSI 后从回显行**从后往前**取独立 `0` / `1`，取不到返回空串。
+- `_factory_flag()`：只读下发探测命令（走 `console_run`，命中 `hi_cfm get ` 只读白名单），记日志 + `production-factory-probe` 审计，返回 `'1'` / `'0'` / `''`。
+- `ensure_factory_mode(continuation, auto_depth)`：写入与功能测试共用的探测入口，返回 `"ready"` / `"auto"` / `"abort"`：
+  - `factory_mode_ready` 已为真 → `ready`（零下发）；
+  - 返回 1 → 置 `ready`、零下发继续；
+  - 返回 0 → 自动 `prepare_factory_mode(auto=True, continuation=...)` 挂起**进入产测模式审核**（仍保留「先审核后下发」的既有门禁，不会绕过人工批准），返回 `auto`，调用方立即退出；
+  - 状态未知（固件不支持 / 回显无 0/1）/ 未连接 / 重试超限 → `abort`，**不下发任何写入**。
+- `prepare_production()` / `execute_production()`：原 `not factory_mode_ready → BLOCKED` 分支改为调用 `ensure_factory_mode(lambda: 自身(auto_depth+1))`；非 ready 时 `production_result.verdict` 为 `FACTORY_MODE`（已自动进入、重连后自动继续）或 `BLOCKED`（探测未通过、零写入），并置 `production_plan=None`。
+- `prepare_functional()` / `execute_functional()`：仅海思 `start` 走探测；`stop` / `restore`（结束 / 恢复正常）**不做任何探测与阻断**。
+- `prepare_factory_mode(continuation=None, auto=False)` / `execute_factory_mode(commands, continuation=None)`：记录 `factory_mode_continuation`；审核标题对自动触发标注「（自动）」，预览补「触发」「后续」两行；审计 `production-factory-mode` 增加 `resume=auto|none`。
+- `_reconnect_after_factory_mode()`：重连成功后 `_resume_after_factory_mode()` 把原操作排入 worker 串行续跑（无需重新提交表单或重新点按钮）；凭据缺失 / 重连超时则 `_drop_factory_continuation()` 明确告知原操作已放弃。
+
+### 24.3 前端（`tools/workbench_gui.html`）
+
+- `factoryModeTip` 三态文案改为「重启中：期间不下发任何命令，重连后自动继续原操作」/「已就绪」/「写入 / 测试开始时自动读 sysinfo.factory，为 0 自动进入（set + reboot）后再继续」。
+- `btnFactoryMode` 改为「手动进入产测模式（海思 · 会重启）」并加 `title` 说明仅作手动兜底；`POST /api/production/factory-mode` 行为不变。
+- 结果弹窗补 `FACTORY_MODE → 已自动进入产测模式，重连后自动继续` 文案。
+
+### 24.4 测试（`tools/test_production_flow.py`）
+
+`FakeSession` 增加 `factory`（默认 1）/ `factory_reply`，`hi_cfm get sysinfo.factory` 回显 `sysinfo.factory = N`，`hi_cfm set sysinfo.factory 1` 回写标志位。删去两处手工 `factory_mode_ready = True` 前置，改由探测路径进入。新增 / 改写用例：
+
+| 用例 | 校验点 |
+| --- | --- |
+| `test_factory_flag_parser_variants` | 多种回显形态解析 0 / 1，取不到为空串 |
+| `test_hisilicon_write_auto_enters_factory_mode_when_flag_zero` | 返回 0：不生成写入计划、verdict=`FACTORY_MODE`、自动挂起 `factory_mode` 审核、审核前零下发、批准后只下发 `set` + `reboot` |
+| `test_hisilicon_write_continues_when_flag_one` | 返回 1：直接生成 11 条写入计划，全程无 `set` / `reboot` |
+| `test_hisilicon_write_aborts_when_flag_unreadable` | 读不到返回值：零下发、零计划、verdict=`BLOCKED` |
+| `test_hisilicon_write_resumes_after_reboot_reconnect` | 返回 0 → 自动进入 → reboot → 重连成功 → **自动续跑**重新生成含 `customer_code` 的写入计划 |
+| `test_factory_mode_continuation_resumes_original_action` | 续跑回调被排入 worker 并清空 |
+| `test_hisilicon_functional_start_auto_enters_factory_mode` | 功能测试 start 返回 0：挂起进入审核、不下发 `hi_cfm test led on` |
+| `test_hisilicon_functional_start_runs_when_flag_one` | 功能测试 start 返回 1：直接下发测试命令，无 `set` / `reboot` |
+| `test_hisilicon_led_restore_runs_without_approval`（沿用） | 恢复正常不受阻断，仍免审核下发 `hi_cfm test led auto` |
+
+### 24.5 验证结果
+
+- `py_compile`：`workbench_gui_server.py`、`test_production_flow.py`、`test_production_form.py` 全部 OK。
+- 离线回归（venv `backend/.venv/Scripts/python.exe`）：`test_production_flow` **55 passed**、`test_production_form` **20 passed**。
+- 前端：内联 script 块 `node --check` OK。
+- **零设备写入**：全部为本地文件改动与离线假会话回归，未连真机、未下发任何 `flash set` / 产测写入 / `reboot`。
+
+### 24.6 状态
+
+- 本轮改动：外层 `tools/workbench_gui_server.py`、`tools/workbench_gui.html`、`tools/test_production_flow.py`，内层本文档，**均未 commit / push**。
+- 待用户：F5 刷新桌面窗口；海思真机跑一次写入或按键测试，终端应出现「产测模式探测：hi_cfm get sysinfo.factory -> …」；若返回 0 会自动弹出「进入产测模式 · HISILICON（自动）」审核，批准后设备重启、重连成功即自动继续原操作。

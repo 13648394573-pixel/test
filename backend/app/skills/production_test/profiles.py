@@ -84,6 +84,9 @@ class VendorProfile:
     reads: tuple[ReadCommand, ...]
     functional: tuple[FunctionalCheck, ...]
     quirks: tuple[str, ...] = ()
+    #: 方案固有的「进入产测模式」动作（含 reboot）。只在操作者点独立按钮时执行，
+    #: 不自动嵌入写入 / 功能测试流程；为空表示该方案无需该步骤。
+    factory_mode: tuple[CommandStep, ...] = ()
     #: 方案固有取值（同一逻辑字段在不同芯片方案里写法不同，不应由工单提供）。
     #: 约定为只读；工单若显式给出同名字段则以工单为准。
     fixed_values: Mapping[str, str] = field(default_factory=dict)
@@ -160,7 +163,21 @@ REALTEK = VendorProfile(
         #  * 必须先 su - 取得 root，否则 /dev/voip/mgr 报 Permission denied；
         #  * 回读取 flash get（当前值），flash get_def 是编译期出厂默认，不可混用。
         # 真机实际标识（MAC/SN/口令）刻意不写入本仓库。
-        ReadCommand(F.CUSTOMER_CODE, "flash get CONFIG_NAME", "equals", True),
+        #
+        # 顺序与条数严格取自《读取指令更新.txt》瑞昱段（共 23 条，由上到下）：
+        # 版本 → 3 条 PON 探测标志 → XPON 模式 → SN / 厂商 / MAC / GPON_SN →
+        # 型号三键 → 厂商 ID → 普通账号双键 → 超级账号双键 → 硬件版本 →
+        # 2.4G / 5G SSID 与口令四键 → 客户代码。不要再往里塞其它方案的命令。
+        ReadCommand(F.SW_VERSION, "cat /etc/version", "raw", True),
+        # 3 条 PON_DETECT 资料已给命令，但真机（RTX_GW）flash get 返回空行，
+        # 键名/适用性仍待确认，故标 verified=False，页面按「资料未验证」展示，
+        # 不得据此判 PASS。
+        ReadCommand(F.PON_DETECT_CONTROL_FLAG, "flash get PON_DETECT_CONTROL_FLAG",
+                    "equals", False),
+        ReadCommand(F.PON_DETECT_AVAILABLE_GPON_FLAG,
+                    "flash get PON_DETECT_AVAILABLE_GPON_FLAG", "equals", False),
+        ReadCommand(F.PON_DETECT_AVAILABLE_EPON_FLAG,
+                    "flash get PON_DETECT_AVAILABLE_EPON_FLAG", "equals", False),
         ReadCommand(F.XPON_MODE, "flash get XPON_MODE", "equals", True),
         ReadCommand(F.SERIAL_NUMBER, "flash get HW_SERIAL_NO", "equals", True),
         ReadCommand(F.VENDOR_ID, "flash get HW_CWMP_MANUFACTURER", "equals", True),
@@ -179,12 +196,15 @@ REALTEK = VendorProfile(
         ReadCommand(F.WPA_2G, "flash get DEFAULT_WLAN_WPAKEY", "equals", True),
         ReadCommand(F.SSID_5G, "flash get DEFAULT_WLAN_SSID_5G", "equals", True),
         ReadCommand(F.WPA_5G, "flash get DEFAULT_WLAN_WPAKEY_5G", "equals", True),
+        ReadCommand(F.CUSTOMER_CODE, "flash get CONFIG_NAME", "equals", True),
     ),
     functional=(
         FunctionalCheck("VOICE", "语音振铃", ("mpring 0 1",), "OPERATOR_CONFIRM",
                         "人工确认听筒振铃；结束时执行 mpring 0 0",
                         cleanup=("mpring 0 0",), source="瑞昱产测指令.txt"),
-        FunctionalCheck("BUTTON", "按键", ("consoleset on",), "MACHINE",
+        FunctionalCheck("BUTTON", "按键",
+                        ("consoleset on", "echo btn_test 1 > /var/run/systemd.fifo"),
+                        "MACHINE",
                         "依次按下 WPS / WIFI / Reset；结束时读回显，三行 "
                         "WPS / WIFI / Reset Button success! 齐全自动 PASS，缺一自动 FAIL",
                         cleanup=("consoleset off",), source="瑞昱产测指令.txt"),
@@ -220,15 +240,10 @@ HISILICON = VendorProfile(
     models=("AX3000", "PON-AX3000", "GLS-9623", "T5311H72"),
     credential_ref="keyring://production-test/hisilicon/telnet",
     command_family="hi_cfm set",
-    pre_write=(
-        _pre("hi_cfm get sysinfo.factory", when="先判产测模式",
-             note="返回 0 才执行 hi_cfm set sysinfo.factory 1；返回 1 直接写入"),
-        _pre("hi_cfm set sysinfo.factory 1", when="上一条返回 0 时执行"),
-        _pre("echo adminusername={ADMIN_WEB_USER} >> /usr/local/factory/factory.txt",
-             note="必须在写入超级用户名密码前执行；值由凭据系统注入"),
-        _pre("echo adminuserpwd={ADMIN_WEB_PASSWORD} >> /usr/local/factory/factory.txt",
-             note="同上"),
-    ),
+    # 进入产测模式改为独立按钮（factory_mode），不自动嵌进写入流程；
+    # 写入序列中的固定前置命令（echo factory.txt / 补 customer_code 节点）
+    # 以 field=None 的 PRE_WRITE 步骤排在对应写入命令之前，由表单计划按位置下发。
+    pre_write=(),
     writes=(
         _w("hi_cfm set sysinfo.equipment_id {PRODUCT_CLASS}", F.PRODUCT_CLASS),
         _w("hi_cfm set sysinfo.vendor_id {VENDOR_ID}", F.VENDOR_ID),
@@ -250,8 +265,22 @@ HISILICON = VendorProfile(
         _w("hi_cfm set default.userpwd {WEB_PASSWORD}", F.WEB_PASSWORD),
         _w("hi_cfm set default.productdate {PRODUCT_DATE}", F.PRODUCT_DATE,
            "资料中该行写作 hi_cfm get，另一份为 hi_cfm set；按 set 处理并列为待确认"),
+        # 资料要求：写超级用户名密码前先补 factory.txt（固定值，非工单输入）。
+        _pre("echo adminusername={ADMIN_USER} >> /usr/local/factory/factory.txt",
+             note="写入超级用户名密码前必须执行"),
+        _pre("echo  adminuserpwd={ADMIN_PASSWORD} >> /usr/local/factory/factory.txt",
+             note="写入超级用户名密码前必须执行"),
         _w("hi_cfm set default.adminusername {ADMIN_USER}", F.ADMIN_USER),
         _w("hi_cfm set default.adminuserpwd {ADMIN_PASSWORD}", F.ADMIN_PASSWORD),
+        # 资料要求：客户代码写不进去时先备份 / 补节点 / 确认；作为写入前的固定步骤。
+        _pre("cp -p /usr/local/factory/sysinfo.xml /usr/local/factory/sysinfo.xml.bak",
+             note="1. 备份当前产测数据"),
+        _pre("if ! grep -q '<customer_code[ >]' /usr/local/factory/sysinfo.xml; then",
+             note="2. 仅补充缺少的 customer_code 节点"),
+        _pre("sed -i '/<\\/sysinfo>/i\\    <customer_code value=\"default\"></customer_code>' /usr/local/factory/sysinfo.xml",
+             note="2. 仅补充缺少的 customer_code 节点"),
+        _pre("fi", note="2. 仅补充缺少的 customer_code 节点"),
+        _pre("hi_cfm get sysinfo.customer_code", note="3. 确认节点已添加"),
         _w("hi_cfm set sysinfo.customer_code {CUSTOMER_CODE}", F.CUSTOMER_CODE),
     ),
     commit=(
@@ -261,6 +290,12 @@ HISILICON = VendorProfile(
         _commit("hi_cfm test restore", "恢复出厂并生效"),
     ),
     reads=(
+        # 顺序与条数严格取自《读取指令更新.txt》海思段（由上到下 20 条）：
+        # equipment_id → vendor_id → manufacturer → hw_version → gateway_mac →
+        # auid.sn → product_sn → sw_version → manufactureroui → factory.txt 的四条
+        # SSID / 口令 grep → defaultconfig.xml 的四条账号 grep → productdate →
+        # customer_code → 整份 factory.txt（查看 onu 基本产测信息）。
+        # 这里不得出现瑞昱 flash get / MTK prolinecmd 命令。
         ReadCommand(F.PRODUCT_CLASS, "hi_cfm get sysinfo.equipment_id"),
         ReadCommand(F.VENDOR_ID, "hi_cfm get sysinfo.vendor_id"),
         ReadCommand(F.MANUFACTURER, "hi_cfm get sysinfo.manufacturer"),
@@ -284,11 +319,17 @@ HISILICON = VendorProfile(
                     "cat /usr/local/factory/defaultconfig.xml | grep aucUserAccountPassword", "equals"),
         ReadCommand(F.PRODUCT_DATE, "cat /usr/local/factory/factory.txt | grep productdate", "equals"),
         ReadCommand(F.CUSTOMER_CODE, "hi_cfm get sysinfo.customer_code"),
+        ReadCommand(F.FACTORY_INFO, "cat /usr/local/factory/factory.txt", "multiline"),
+        # 第 21 条：现场确认的 EPON_MAC 回读，正式纳入海思读取指令表（独立一条，
+        # 字段归属 EPON_MAC，终端操控读取表可见、可执行，并进入回读比对）。写入
+        # 序列会下发 hi_cfm set sysinfo.llid0_mac，缺回读将无法校验该字段。
+        ReadCommand(F.EPON_MAC, "hi_cfm get sysinfo.llid0_mac", "raw"),
     ),
     functional=(
         FunctionalCheck("LED", "指示灯", ("hi_cfm test led on",),
-                        "OPERATOR_CONFIRM", "人工确认全亮；可再点结束复位恢复自动逻辑",
-                        cleanup=("hi_cfm test led off", "hi_cfm test led auto"),
+                        "OPERATOR_CONFIRM", "人工确认全亮 / 全灭 / 恢复正常逻辑；三个动作各自单独下发",
+                        cleanup=("hi_cfm test led off",),
+                        restore=("hi_cfm test led auto",),
                         source="海思PON-AX3000产测命令.txt"),
         FunctionalCheck("BUTTON", "按键", ("hi_cfm test button start",),
                         "OPERATOR_CONFIRM", "按下打印 pressed、释放打印 released",
@@ -307,6 +348,14 @@ HISILICON = VendorProfile(
         "原文档把 rm board.xml / hi_cfm board / hi_cfm config 放在写入序列中段，与 commit 顺序需现场确认",
         "资料含 flash_eraseall /dev/mtd12~14 擦除命令，属不可逆操作，未纳入任何自动计划",
         "hi_cfm set default.productdate 与 hi_cfm get default.productdate 在两份资料中冲突",
+        "EPON_MAC 回读资料缺项，已作为第 21 条正式并入 reads，使用现场确认的 "
+        "hi_cfm get sysinfo.llid0_mac；"
+        "5G SSID 与普通用户名密码回读正确，其余字段回读不一致属固件未修复缺陷",
+        "海思写入结果表只记录写入值与回读值，不出 PASS / FAIL 总判定，由人工复核",
+    ),
+    factory_mode=(
+        _pre("hi_cfm set sysinfo.factory 1", note="进入产测模式"),
+        _pre("reboot", note="重启后等待重连再执行其他操作"),
     ),
 )
 
@@ -343,6 +392,13 @@ MTK = VendorProfile(
         _commit("prolinecmd restore default", "恢复出厂使写入生效；此后才回读校验"),
     ),
     reads=(
+        # 顺序与条数严格取自《读取指令更新.txt》MTK 段（由上到下 19 条）：
+        # USB 识别 → MAC → 软件版本 → 编译时间 → 生产厂商 → 硬件版本 →
+        # 设备型号 → SN → GPON_SN → 厂商 OUI → 设备模式 → 普通用户名 →
+        # 普通用户名密码 → 2.4G SSID/密码 → 5G SSID/密码 → 客户代码 → 网口速率。
+        # "读取普通用户名" 在资料里是空项，命令留空待补，严禁编造。
+        ReadCommand(F.USB_MOUNT, "grep -i usb /proc/mounts | cut -d\" \" -f2",
+                    "multiline", True, "/tmp/mnt/usb1_1\n/tmp/mnt/usb2_1"),
         ReadCommand(F.MAC, "cat /sys/class/net/br0/address", "raw", True,
                     "60:d2:dd:91:c1:11"),
         ReadCommand(F.SW_VERSION,
@@ -366,7 +422,9 @@ MTK = VendorProfile(
                     "raw", True, "60D2DD"),
         ReadCommand(F.XPON_MODE, "prolinecmd xponmode display 2>/dev/null | cut -d: -f2",
                     "raw", True, "XPON"),
-        ReadCommand(F.WEB_USER, "prolinecmd webAccount display 2>/dev/null | cut -d: -f2"),
+        # 资料「读取普通用户名」为空：命令留空、verified=False，页面显示
+        # 「资料未提供，待补」且不给执行按钮；不得填 webAccount 等推测命令。
+        ReadCommand(F.WEB_USER, "", "raw", False),
         ReadCommand(F.WEB_PASSWORD, "prolinecmd webpwd display 2>/dev/null | cut -d: -f2"),
         ReadCommand(F.SSID_2G, "prolinecmd ssid display 2>/dev/null | cut -d: -f2",
                     "raw", True, "XPON-1234"),
@@ -379,8 +437,6 @@ MTK = VendorProfile(
         ReadCommand(F.PORT_LINK, "grep '^Port[1-4]' /proc/tc3162/gsw_link_st",
                     "multiline", True,
                     "Port1 : Down\nPort2 : Down\nPort3 : 1000M/Full Duplex FC: TX\nPort4 : Down"),
-        ReadCommand(F.USB_MOUNT, "grep -i usb /proc/mounts | cut -d\" \" -f2",
-                    "multiline", True, "/tmp/mnt/usb1_1\n/tmp/mnt/usb2_1"),
     ),
     functional=(
         FunctionalCheck("VOICE", "语音振铃", ("/usr/script/voip_ring.sh 0 30",),

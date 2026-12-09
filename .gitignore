@@ -3,6 +3,14 @@
 data/
 logs/
 
+# Credential material must never be tracked (see B2 in merge order sheet)
+cred*
+secret*
+token*
+*.key
+*.pem
+lab-credentials*
+
 # Python
 .venv/
 __pycache__/

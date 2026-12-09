@@ -76,9 +76,13 @@ def work_order(**overrides):
 
 
 def readback_for(profile, expected, *, mac_as_colon=False):
-    """模拟一次「写入完全成功」的回读：每个可回读字段都等于工单值。"""
+    """模拟一次「写入完全成功」的回读：每个可回读字段都等于工单值。
+
+    资料里留空回读命令的字段（如 MTK 普通用户名）不参与：没有命令就无法回读，
+    不能靠模拟回显把缺项掩盖成 PASS。
+    """
     covered = {spec.field for spec in profile.reads
-               if spec.field not in FUNCTION_READ_FIELDS}
+               if spec.field not in FUNCTION_READ_FIELDS and spec.command}
     outputs = {field: value for field, value in expected.items() if field in covered}
     if mac_as_colon and F.MAC in outputs:
         compact = outputs[F.MAC]
@@ -102,6 +106,10 @@ def realtek_device_outputs(expected):
                              REALTEK.fixed_values.get(spec.field.value, ""))
         if spec.field == F.MAC:
             value = value.lower()          # 真机 flash get 回显为小写
+        if spec.extract == "raw":
+            # cat /etc/version 回显是纯版本号，没有 KEY= 前缀
+            outputs[spec.command] = f"{value}\n# "
+            continue
         key = spec.command.split()[-1]
         outputs[spec.command] = f"{key}={value}\n# "
     return outputs
@@ -175,10 +183,13 @@ def test_conditional_steps_are_marked_for_operator_decision() -> None:
     realtek = build_write_plan(REALTEK, work_order())
     assert len(realtek.conditional_steps) == 3
     assert all("PON_DETECT" in step.command for step in realtek.conditional_steps)
+    # 海思「进入产测模式」已拆成独立按钮（factory_mode），不再嵌入写入计划，
+    # 因此写入计划里没有条件步骤；两条 factory 动作仍必须带交付说明。
     hisilicon = build_write_plan(HISILICON, work_order())
-    assert len(hisilicon.conditional_steps) == 2
-    assert all("sysinfo.factory" in step.command
-               for step in hisilicon.conditional_steps)
+    assert hisilicon.conditional_steps == ()
+    assert [step.command for step in HISILICON.factory_mode] == [
+        "hi_cfm set sysinfo.factory 1", "reboot"]
+    assert all(step.requires_approval for step in HISILICON.factory_mode)
 
 
 def test_no_plaintext_secret_ever_enters_the_plan_snapshot() -> None:
@@ -191,6 +202,40 @@ def test_no_plaintext_secret_ever_enters_the_plan_snapshot() -> None:
         injected = [step for step in plan.steps if step.requires_credential_injection]
         assert injected, profile.code
         assert all(CREDENTIAL_PLACEHOLDER in step.command for step in injected)
+
+
+def test_hisilicon_pre_write_echo_templates_hold_placeholders_only() -> None:
+    """前置 echo 模板只允许出现占位符：真实口令由填单值渲染后才下发。
+
+    模板里若写死口令，等于把明文随源码一起提交；这里同时锁死
+    「模板只有 {ADMIN_USER}/{ADMIN_PASSWORD}」与「渲染链路可把占位符替换成实值」。
+    """
+    templates = [step.command for step in HISILICON.all_steps
+                 if step.phase == "PRE_WRITE"]
+    user_tpl = [c for c in templates if "adminusername=" in c]
+    pwd_tpl = [c for c in templates if "adminuserpwd=" in c]
+    assert user_tpl == [
+        "echo adminusername={ADMIN_USER} >> /usr/local/factory/factory.txt"]
+    assert pwd_tpl == [
+        "echo  adminuserpwd={ADMIN_PASSWORD} >> /usr/local/factory/factory.txt"]
+
+    for command in templates:
+        leftover = command.replace("{ADMIN_USER}", "").replace(
+            "{ADMIN_PASSWORD}", "")
+        assert "{" not in leftover and "}" not in leftover, command
+
+    # 渲染链路存在：填单值可真实替换占位符，不会把 {…} 原样发到设备
+    ctx = build_context(work_order(**{F.ADMIN_USER: "TESTADMIN",
+                                      F.ADMIN_PASSWORD: "TESTADMINPWD"}),
+                        HISILICON, inject_sensitive=True)
+    rendered_user = user_tpl[0].format(**ctx)
+    rendered_pwd = pwd_tpl[0].format(**ctx)
+    assert rendered_user == (
+        "echo adminusername=TESTADMIN >> /usr/local/factory/factory.txt")
+    assert rendered_pwd == (
+        "echo  adminuserpwd=TESTADMINPWD >> /usr/local/factory/factory.txt")
+    for rendered in (rendered_user, rendered_pwd):
+        assert "{" not in rendered and "}" not in rendered
 
 
 def test_shell_metacharacters_in_work_order_are_rejected() -> None:
@@ -248,6 +293,30 @@ def test_hisilicon_hex_and_key_value_readback_parse() -> None:
     assert observed[F.MAC] == "60D2DDABCDEF"
 
 
+def test_hisilicon_llid0_mac_read_is_a_formal_catalog_entry() -> None:
+    """EPON_MAC 回读是海思 reads 中的独立正式条目，不是 quirk 里的隐藏补充。"""
+    matched = [spec for spec in HISILICON.reads if spec.field == F.EPON_MAC]
+    assert len(matched) == 1
+    spec = matched[0]
+    assert spec.command == "hi_cfm get sysinfo.llid0_mac"
+    assert spec.verified is True
+    assert HISILICON.reads[-1] is spec           # 排在资料 20 条之后的第 21 条
+    assert len(HISILICON.reads) == 21
+
+
+def test_hisilicon_llid0_mac_participates_in_readback_comparison() -> None:
+    """该条进入回读比对：llid0_mac 回读与工单不符必须判 FAIL 并点名 EPON_MAC。"""
+    covered = {spec.field for spec in HISILICON.reads
+               if spec.field not in FUNCTION_READ_FIELDS and spec.command}
+    expected = {key: value for key, value in work_order().items() if key in covered}
+    outputs = readback_for(HISILICON, expected, mac_as_colon=True)
+    outputs[F.EPON_MAC] = "60D2DD000001"
+    report = compare(HISILICON, expected, parse_readback(HISILICON, outputs))
+    assert report.verdict == "FAIL"
+    assert F.EPON_MAC in report.failed_fields
+    assert any(F.EPON_MAC in reason for reason in report.reasons)
+
+
 # ---------------------------------------------------------------------------
 # 判定：PASS / FAIL / BLOCKED
 # ---------------------------------------------------------------------------
@@ -257,7 +326,7 @@ def test_hisilicon_hex_and_key_value_readback_parse() -> None:
 ])
 def test_complete_verified_readback_yields_pass(profile, mac_as_colon) -> None:
     covered = {spec.field for spec in profile.reads
-               if spec.field not in FUNCTION_READ_FIELDS}
+               if spec.field not in FUNCTION_READ_FIELDS and spec.command}
     expected = {key: value for key, value in work_order().items() if key in covered}
     observed = parse_readback(profile, readback_for(profile, expected,
                                                     mac_as_colon=mac_as_colon))
@@ -301,10 +370,26 @@ def test_inconsistent_work_order_is_caught_even_when_readback_matches() -> None:
 # ---------------------------------------------------------------------------
 
 def test_realtek_readback_commands_are_device_verified() -> None:
-    """真机结论：flash get <KEY> 通用、回显 KEY=VALUE、先 su - 提权。"""
-    assert REALTEK.unverified_reads == ()
-    assert all(spec.extract == "equals" for spec in REALTEK.reads)
-    assert all(spec.command.startswith("flash get ") for spec in REALTEK.reads)
+    """真机结论：flash get <KEY> 通用、回显 KEY=VALUE、先 su - 提权。
+
+    《读取指令更新.txt》瑞昱段的 23 条已全部落在 REALTEK.reads；其中新增的
+    3 条 PON_DETECT 只给了命令、真机 flash get 返回空行，显式标 verified=False，
+    页面按「资料未验证」展示，不得据此判 PASS。
+    """
+    assert REALTEK.unverified_reads == (
+        F.PON_DETECT_CONTROL_FLAG,
+        F.PON_DETECT_AVAILABLE_GPON_FLAG,
+        F.PON_DETECT_AVAILABLE_EPON_FLAG,
+    )
+    flash_reads = [spec for spec in REALTEK.reads
+                   if spec.command.startswith("flash get ")]
+    assert all(spec.extract == "equals" for spec in flash_reads)
+    assert len(REALTEK.reads) == 23
+    assert REALTEK.reads[0].command == "cat /etc/version"
+    assert REALTEK.reads[0].field == F.SW_VERSION
+    assert REALTEK.reads[0].extract == "raw"
+    assert REALTEK.reads[-1].command == "flash get CONFIG_NAME"
+    assert len(flash_reads) == 22
     assert len([s for s in REALTEK.reads if s.field == F.PRODUCT_CLASS]) == 3
     assert len([s for s in REALTEK.reads if s.field == F.VENDOR_ID]) == 2
     assert "UN-WIFI5" in REALTEK.models

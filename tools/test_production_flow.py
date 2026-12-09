@@ -24,7 +24,7 @@ sys.path.insert(0, str(_HERE.parent / "app-src" / "backend"))
 import workbench_console as _console  # noqa: E402
 import workbench_gui_server as _gui  # noqa: E402
 from production_form import functional_commands  # noqa: E402
-from workbench_gui_server import Workbench  # noqa: E402
+from workbench_gui_server import Workbench, parse_factory_flag  # noqa: E402
 
 # 离线回归不能污染真机审计证据。audit()/evidence_lines() 定义在 workbench_console
 # 里、被 GUI server 直接 import，因此必须改它模块级的 _ARTIFACTS（只改 GUI 侧无效）。
@@ -64,22 +64,22 @@ BASE = {
 }
 
 
-#: 2026-12-01 真机瑞昱 consoleset on 后的回显节选：三行按键打印与资料给的
-#: "XXX Button success!" 完全不同，且夹在大量 wlan 重配置日志之间、可重复。
+#: 完整进入瑞昱按键测试（consoleset on 后再 echo btn_test 1 > ...）后，
+#: 设备打印固定的三行 "XXX Button success!"，夹在 wlan 重配置日志之间、可重复。
 REALTEK_BUTTON_LOG = "\n".join([
     "# consoleset on",
     "tty_name: /dev/ttyp0",
     "ioctl TIOCCONS: Success",
-    "# WPS button do something for wlan0",
-    "WIFI On/Off button do something",
+    "WPS Button success!",
+    "WIFI Button success!",
     "<subr_wlan_wifi6.c 7495 config_WLAN> config_WLAN WLAN restart 2G+5G all",
     "wlan0     flash_set:xcap=63",
     "[set_hapd_cfg][4696] config get fail or NO need to config this item",
     "wlan1     flash_set:thermalA=255",
     "4 cpu",
-    "1.Reset button reboot the system",
+    "Reset Button success!",
     "===> system reboot now",
-    "# WPS button do something for wlan0",
+    "WPS Button success!",
 ])
 
 
@@ -91,6 +91,10 @@ class FakeSession:
         self.writes: list[str] = []
         self.closed = False
         self.pending_output: list[str] = []
+        # 海思产测模式标志位：hi_cfm get sysinfo.factory 的返回值（默认 1 = 已进入）。
+        # factory_reply 非 None 时原样返回，用来模拟固件不支持该读取命令（无法识别）。
+        self.factory = 1
+        self.factory_reply: str | None = None
 
     def drain(self, seconds: float = 1.6, quiet: float | None = None) -> str:
         """模拟按键期间积压在会话缓冲区的异步打印。"""
@@ -98,6 +102,11 @@ class FakeSession:
 
     def _reply(self, command: str) -> str:
         parts = command.split()
+        if len(parts) >= 3 and parts[0] == "hi_cfm" and parts[1] == "get" \
+                and parts[2] == "sysinfo.factory":
+            if self.factory_reply is not None:
+                return self.factory_reply
+            return f"sysinfo.factory = {self.factory}\n"
         if len(parts) >= 3 and parts[0] == "flash" and parts[1] in ("get", "get_def"):
             key = parts[2]
             return f"{key}={self.values.get(key, '')}\n"
@@ -114,6 +123,8 @@ class FakeSession:
     def console_write(self, command: str, seconds: float = 1.0) -> str:
         self.writes.append(command)
         parts = command.split()
+        if command.strip() == "hi_cfm set sysinfo.factory 1":
+            self.factory = 1
         if len(parts) >= 4 and parts[0] == "flash" and parts[1] == "set":
             self.values[parts[2]] = parts[3].strip('"')
         return ""
@@ -178,6 +189,173 @@ class ProductionFlowTests(unittest.TestCase):
         for forbidden in ("default cs", "reboot", "WPAKEY", "PASSWORD"):
             self.assertNotIn(forbidden, joined)
 
+    # -- 海思：只记录回读 / 固定前置命令 / 产测模式按钮 --------------------
+    def test_hisilicon_write_only_records_readback(self):
+        """固件回读缺陷：海思结果表只记录，不出 PASS / FAIL 总判定。"""
+        # factory 默认 1：写入前探测到已在产测模式，不下发 set / reboot 直接继续。
+        pending, result = self._write({**FORM, "profile": "HISILICON"})
+        self.assertEqual(result["verdict"], "MANUAL")
+        self.assertEqual(result["passed"], 0)
+        self.assertEqual(len(result["rows"]), 11)
+        self.assertTrue(all(row["status"] == "RECORD" for row in result["rows"]))
+        self.assertIn("固件回读缺陷", result["note"])
+        self.assertTrue(any(c["field"] == "前置命令" for c in pending["commands"]))
+
+    def test_hisilicon_pre_steps_delivered_before_customer_code(self):
+        # factory 默认 1：无需进入产测模式，固定前置命令顺序保持不变。
+        self.app.prepare_production({**FORM, "profile": "HISILICON"})
+        pending = self.app.snapshot()["pending"]
+        self.assertTrue(self.app.approve(pending["hash"]))
+        self.assertIsNotNone(wait(lambda: self.app.snapshot()["production"]["result"]))
+        writes = self.fake.writes
+        customer = writes.index("hi_cfm set sysinfo.customer_code C11470-03")
+        backup = writes.index(
+            "cp -p /usr/local/factory/sysinfo.xml /usr/local/factory/sysinfo.xml.bak")
+        self.assertLess(backup, customer)
+        self.assertIn("hi_cfm get sysinfo.customer_code", writes[:customer])
+
+    def test_factory_mode_button_creates_approval_then_delivers(self):
+        # 空凭据让后台自动重连立即跳过，离线测试绝不连真机。
+        self.app.credentials = {"user": "", "password": ""}
+        self.app.prepare_factory_mode()
+        pending = self.app.snapshot()["pending"]
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending["kind"], "factory_mode")
+        self.assertEqual(self.fake.writes, [], "审核前零下发")
+        self.assertTrue(self.app.approve(pending["hash"]))
+        self.assertIsNotNone(wait(lambda: "hi_cfm set sysinfo.factory 1" in self.fake.writes))
+        self.assertIsNotNone(wait(lambda: "reboot" in self.fake.writes))
+
+    def test_factory_flag_parser_variants(self):
+        """回显解析：海思各种返回形态都要能取出 0 / 1，取不到返回空串。"""
+        self.assertEqual(parse_factory_flag("sysinfo.factory = 1\n"), "1")
+        self.assertEqual(parse_factory_flag("factory=0\n"), "0")
+        self.assertEqual(parse_factory_flag("0\n"), "0")
+        self.assertEqual(parse_factory_flag("hi_cfm get sysinfo.factory\r\n"), "")
+        self.assertEqual(parse_factory_flag(""), "")
+
+    def test_hisilicon_write_auto_enters_factory_mode_when_flag_zero(self):
+        """返回 0：先自动生成「进入产测模式」审核，批准后只下发 set + reboot。"""
+        # 空凭据让后台自动重连立即跳过，离线测试绝不连真机。
+        self.app.credentials = {"user": "", "password": ""}
+        self.app.factory_mode_ready = False
+        self.fake.factory = 0
+        self.app.prepare_production({**FORM, "profile": "HISILICON"})
+        state = self.app.snapshot()
+        self.assertIsNone(state["production"]["plan"], "未进入产测模式前不生成写入计划")
+        result = state["production"]["result"]
+        self.assertEqual(result["verdict"], "FACTORY_MODE")
+        self.assertIn("自动", result["note"])
+        pending = state["pending"]
+        self.assertIsNotNone(pending, "返回 0 应自动挂起进入产测模式审核")
+        self.assertEqual(pending["kind"], "factory_mode")
+        self.assertEqual(self.fake.writes, [], "审核前零下发")
+        self.assertTrue(self.app.approve(pending["hash"]))
+        self.assertIsNotNone(wait(lambda: "hi_cfm set sysinfo.factory 1" in self.fake.writes))
+        self.assertIsNotNone(wait(lambda: "reboot" in self.fake.writes))
+
+    def test_hisilicon_write_resumes_after_reboot_reconnect(self):
+        """返回 0 -> 自动进入 -> reboot -> 自动重连成功 -> 自动续跑原写入流程。"""
+        self.app.factory_mode_ready = False
+        self.fake.factory = 0
+        # 口令只从环境变量取，缺省用假值；源码内不得出现真实口令。
+        self.app.credentials = {"user": "root",
+                                "password": os.environ.get("TW_HISI_PASSWORD",
+                                                         "test-password")}
+        revived = FakeSession({**BASE})
+        revived.factory = 1
+        self.app._open_session = lambda user, password: revived
+        self.app.prepare_production({**FORM, "profile": "HISILICON"})
+        pending = self.app.snapshot()["pending"]
+        self.assertEqual(pending["kind"], "factory_mode")
+        self.assertTrue(self.app.approve(pending["hash"]))
+        self.assertIsNotNone(wait(lambda: "hi_cfm set sysinfo.factory 1" in self.fake.writes))
+        self.assertTrue(wait(
+            lambda: (self.app.snapshot()["pending"] or {}).get("kind") == "production"),
+            "重连成功后应自动续跑并重新生成写入计划")
+        resumed = self.app.snapshot()["pending"]
+        self.assertTrue(any(c["command"] == "hi_cfm set sysinfo.customer_code C11470-03"
+                            for c in resumed["commands"]), "续跑的计划应含原写入命令")
+        self.assertTrue(self.app.factory_mode_ready)
+
+    def test_hisilicon_write_continues_when_flag_one(self):
+        """返回 1：不下发任何 set / reboot，直接生成写入计划并走原有审核。"""
+        self.app.factory_mode_ready = False
+        self.fake.factory = 1
+        pending, result = self._write({**FORM, "profile": "HISILICON"})
+        self.assertEqual(pending["kind"], "production")
+        self.assertEqual(result["verdict"], "MANUAL")
+        joined = "\n".join(self.fake.writes)
+        self.assertNotIn("hi_cfm set sysinfo.factory", joined, "返回 1 时不得再下发进入命令")
+        self.assertNotIn("reboot", joined)
+
+    def test_hisilicon_write_aborts_when_flag_unreadable(self):
+        """读不到返回值：为免误写，既不下发进入命令也不生成写入计划。"""
+        self.app.factory_mode_ready = False
+        self.fake.factory_reply = "\n"
+        self.app.prepare_production({**FORM, "profile": "HISILICON"})
+        state = self.app.snapshot()
+        self.assertIsNone(state["pending"])
+        self.assertIsNone(state["production"]["plan"])
+        self.assertEqual(state["production"]["result"]["verdict"], "BLOCKED")
+        self.assertEqual(self.fake.writes, [])
+
+    def test_factory_mode_continuation_resumes_original_action(self):
+        """reboot + 自动重连成功后，被中断的原操作由续跑回调继续。"""
+        called = []
+        self.app.factory_mode_continuation = lambda: called.append("write")
+        self.app._resume_after_factory_mode()
+        self.assertIsNotNone(wait(lambda: called))
+        self.assertIsNone(self.app.factory_mode_continuation)
+
+    def test_hisilicon_functional_start_auto_enters_factory_mode(self):
+        """功能测试 start：返回 0 时自动进入产测模式，先不下发测试命令。"""
+        self.app.credentials = {"user": "", "password": ""}
+        self.app.factory_mode_ready = False
+        self.fake.factory = 0
+        self.app.prepare_functional("HISILICON", "LED", "start")
+        pending = self.app.snapshot()["pending"]
+        self.assertIsNotNone(pending)
+        self.assertEqual(pending["kind"], "factory_mode")
+        self.assertNotIn("hi_cfm test led on", self.fake.writes)
+        self.assertNotIn("HISILICON:LED", self.app.snapshot()["functional"]["last"])
+
+    def test_hisilicon_functional_start_runs_when_flag_one(self):
+        """功能测试 start：返回 1 时直接下发测试命令，无任何 set / reboot。"""
+        self.app.factory_mode_ready = False
+        self.fake.factory = 1
+        self.app.prepare_functional("HISILICON", "LED", "start")
+        self.assertIsNone(self.app.snapshot()["pending"])
+        self.assertIn("hi_cfm test led on", self.fake.writes)
+        joined = "\n".join(self.fake.writes)
+        self.assertNotIn("hi_cfm set sysinfo.factory", joined)
+        self.assertNotIn("reboot", joined)
+
+    def test_hisilicon_led_restore_runs_without_approval(self):
+        self.app.prepare_functional("HISILICON", "LED", "restore")
+        self.assertIsNone(self.app.snapshot()["pending"])
+        self.assertIn("hi_cfm test led auto", self.fake.writes)
+
+    def test_credential_presets_and_read_catalog_in_state(self):
+        state = self.app.snapshot()
+        presets = {p["code"]: p for p in state["credential_presets"]}
+        self.assertEqual(set(presets), {"REALTEK", "HISILICON"})
+        # 预设只保留账号，口令改由环境变量 / 本机 keyring 提供，源码内无明文
+        hisi = presets["HISILICON"]
+        self.assertEqual(hisi["user"], "root")
+        self.assertEqual(hisi["env"], "TW_HISI_USER / TW_HISI_PASSWORD")
+        env_pass = os.environ.get("TW_HISI_PASSWORD", "").strip()
+        if env_pass:
+            self.assertEqual(hisi["password"], env_pass)
+            self.assertEqual(hisi["hint"], "环境变量已提供口令")
+        else:
+            self.assertEqual(hisi["password"], "",
+                             "预设不得回退到硬编码口令")
+            self.assertEqual(hisi["hint"], "凭据缺失，请录入")
+        self.assertIn("hi_cfm get sysinfo.llid0_mac",
+                      [r["command"] for r in
+                       state["read_catalog"]["HISILICON"]["reads"]])
+
     def test_credentials_write_stays_masked_everywhere(self):
         app, fake = self.app, self.fake
         pending, result = self._write({**FORM, **CREDS})
@@ -215,7 +393,7 @@ class ProductionFlowTests(unittest.TestCase):
     # -- 恢复出厂按钮 -----------------------------------------------------
     def test_factory_reset_available_without_completed_write(self):
         """恢复出厂随时可按：没有产测计划也能按当前方案生成审核。"""
-        self.app.prepare_factory_reset({"reboot": True, "profile": "MTK"})
+        self.app.prepare_factory_reset({"profile": "MTK"})
         pending = self.app.snapshot()["pending"]
         self.assertIsNotNone(pending)
         self.assertEqual(pending["kind"], "factory_reset")
@@ -227,7 +405,7 @@ class ProductionFlowTests(unittest.TestCase):
     def test_factory_reset_without_session_stops_cleanly(self):
         """未连接时按钮仍可审核，但批准后会中止，不会误报成功。"""
         self.app.session = None
-        self.app.prepare_factory_reset({"reboot": True})
+        self.app.prepare_factory_reset({})
         pending = self.app.snapshot()["pending"]
         self.assertIsNotNone(pending)
         self.assertIn("未连接", pending["preview"]["设备连接"])
@@ -253,15 +431,21 @@ class ProductionFlowTests(unittest.TestCase):
         self.assertEqual(functional_commands("MTK", "VOICE", "stop"),
                          ("/usr/script/voip_ring.sh stop",))
         self.assertEqual(functional_commands("REALTEK", "BUTTON", "start"),
-                         ("consoleset on",))
+                         ("consoleset on", "echo btn_test 1 > /var/run/systemd.fifo"))
         self.assertEqual(functional_commands("REALTEK", "BUTTON", "stop"),
                          ("consoleset off",))
         self.assertEqual(functional_commands("REALTEK", "LED", "stop"),
                          ("mpctl led off",))
         self.assertEqual(functional_commands("REALTEK", "LED", "restore"),
                          ("mpctl led restore",))
+        self.assertEqual(functional_commands("HISILICON", "LED", "restore"),
+                         ("hi_cfm test led auto",))
+        self.assertEqual(functional_commands("HISILICON", "LED", "stop"),
+                         ("hi_cfm test led off",))
         led = {t["key"]: t for t in catalog["REALTEK"]["tests"]}["LED"]
         self.assertEqual(led["restore"], ["mpctl led restore"])
+        self.assertEqual({t["key"]: t for t in catalog["HISILICON"]["tests"]}["LED"]["restore"],
+                         ["hi_cfm test led auto"])
         self.assertEqual({t["key"]: t for t in catalog["MTK"]["tests"]}["LED"]["restore"], [])
 
     def test_functional_run_is_immediate_and_uses_only_profile_commands(self):
@@ -331,7 +515,8 @@ class ProductionFlowTests(unittest.TestCase):
         self.assertIsNotNone(found)
         self.assertEqual(found["verdict"], "PASS")
         self.assertEqual(found["by"], "MACHINE")
-        self.assertNotIn("echo btn_test", " ; ".join(self.fake.writes))
+        self.assertIn("echo btn_test 1 > /var/run/systemd.fifo",
+                      " ; ".join(self.fake.writes))
 
     def test_realtek_button_duplicate_signals_still_pass(self):
         found = self._button_round(
@@ -363,24 +548,32 @@ class ProductionFlowTests(unittest.TestCase):
         self.assertIn("三种按键打印齐全", found["note"])
         last = self.app.snapshot()["functional"]["last"]["REALTEK:BUTTON"]
         self.assertIn("命中 3/3", last)
-        self.assertIn("WIFI On/Off button do something", last)
+        self.assertIn("WIFI Button success!", last)
 
     def test_realtek_button_real_device_missing_wifi_lists_real_line(self):
         log = "\n".join(line for line in REALTEK_BUTTON_LOG.splitlines()
-                        if "WIFI On/Off button" not in line)
+                        if "WIFI Button success" not in line)
         found = self._button_round(log, drained=True)
         self.assertIsNotNone(found)
         self.assertEqual(found["verdict"], "FAIL")
-        self.assertIn("WIFI On/Off button do something", found["note"])
+        self.assertIn("WIFI Button success!", found["note"])
 
     def test_realtek_button_missing_signal_auto_fail(self):
         found = self._button_round(
-            "# WPS button do something for wlan0\n1.Reset button reboot the system",
-            drained=True)
+            "WPS Button success!\nReset Button success!", drained=True)
         self.assertIsNotNone(found)
         self.assertEqual(found["verdict"], "FAIL")
         self.assertEqual(found["by"], "MACHINE")
-        self.assertIn("WIFI On/Off button do something", found["note"])
+        self.assertIn("WIFI Button success!", found["note"])
+
+    def test_realtek_button_do_something_log_no_longer_passes(self):
+        """没完整进入按键测试时的 do something 打印不能被误判为成功。"""
+        found = self._button_round(
+            "# WPS button do something for wlan0\n"
+            "WIFI On/Off button do something\n"
+            "1.Reset button reboot the system", drained=True)
+        self.assertIsNotNone(found)
+        self.assertEqual(found["verdict"], "FAIL")
 
     def test_realtek_button_survives_reset_reboot_during_capture(self):
         """Reset 触发 reboot 掐断会话：之前定时采集到的打印仍能判定 PASS。"""
@@ -427,8 +620,8 @@ class ProductionFlowTests(unittest.TestCase):
         app._capture_button_output()
         logs = self._log_texts(mailbox)
         self.assertIn("[按键回显]", logs)
-        self.assertIn("[按键回显] WIFI On/Off button do something", logs)
-        self.assertIn("[按键回显] 1.Reset button reboot the system", logs)
+        self.assertIn("[按键回显] WIFI Button success!", logs)
+        self.assertIn("[按键回显] Reset Button success!", logs)
         self.assertIn("[按键回显] ===> system reboot now", logs)
         self.assertIn(REALTEK_BUTTON_LOG,
                       app.functional_outputs["REALTEK:BUTTON"],
@@ -439,11 +632,11 @@ class ProductionFlowTests(unittest.TestCase):
         mailbox: queue.Queue = queue.Queue()
         app.subscribers.append(mailbox)
         self.fake.pending_output = [
-            "WIFI On/Off button do something\n# WPS button do something for wlan0\n"]
+            "WIFI Button success!\nWPS Button success!\n"]
         app.run_command("btn", "btn-echo-1")
         logs = self._log_texts(mailbox)
-        self.assertIn("[按键回显] WIFI On/Off button do something", logs)
-        self.assertIn("[按键回显] # WPS button do something for wlan0", logs)
+        self.assertIn("[按键回显] WIFI Button success!", logs)
+        self.assertIn("[按键回显] WPS Button success!", logs)
         self.assertNotIn("未读到", logs)
         self.assertEqual(self.fake.writes, [], "读取回显不得下发任何设备命令")
 
@@ -527,16 +720,16 @@ class ProductionFlowTests(unittest.TestCase):
                            for c in session.calls), session.calls)
         self.assertEqual(state["values"]["LAN_DHCP"], "V")
 
-    def _factory_reset(self, reboot: bool):
+    def _factory_reset(self):
         app, fake = self.app, self.fake
         self._write(FORM)
         self.assertTrue(app.snapshot()["production"]["factory_reset_available"])
         count_before = len(fake.writes)
-        app.prepare_factory_reset({"reboot": reboot})
+        app.prepare_factory_reset({})
         pending = app.snapshot()["pending"]
         self.assertIsNotNone(pending)
         self.assertEqual(pending["kind"], "factory_reset")
-        self.assertEqual(len(pending["commands"]), 2 if reboot else 1)
+        self.assertEqual(len(pending["commands"]), 2)
         self.assertEqual(len(fake.writes), count_before,
                          "审核前不得下发任何生效命令")
         self.assertTrue(app.approve(pending["hash"]))
@@ -544,24 +737,103 @@ class ProductionFlowTests(unittest.TestCase):
         self.assertIsNotNone(note)
         return pending
 
-    def test_factory_reset_no_reboot(self):
-        pending = self._factory_reset(reboot=False)
-        self.assertIn("flash default cs", self.fake.writes)
-        self.assertNotIn("reboot", self.fake.writes)
-        self.assertTrue(self.fake.closed)
-        self.assertFalse(self.app.snapshot()["connected"])
-        self.assertNotIn("reboot", pending["preview"]["命令"])
-        self.assertIn("不含 reboot", pending["preview"]["是否重启"])
-
     def test_factory_reset_with_reboot_breaks_loop(self):
-        self._factory_reset(reboot=True)
+        self._factory_reset()
         self.assertIn("flash default cs", self.fake.writes)
         self.assertIn("reboot", self.fake.writes)
         self.assertEqual(self.fake.writes[-1], "reboot", "reboot 之后不得再下发命令")
         self.assertTrue(self.fake.closed)
         self.assertIn("请手动重连", self.app.factory_reset_note)
 
-    # -- 终端原生命令 / 执行反馈 -------------------------------------------
+    # -- 设备重启（reboot） ------------------------------------------------
+    def _reboot(self, profile: str = "REALTEK"):
+        app = self.app
+        count_before = len(self.fake.writes)
+        app.prepare_reboot({"profile": profile})
+        pending = app.snapshot()["pending"]
+        self.assertIsNotNone(pending, f"{profile} 未生成重启审核")
+        self.assertEqual(pending["kind"], "reboot")
+        self.assertEqual(len(self.fake.writes), count_before,
+                         "审核前不得下发 reboot")
+        return pending
+
+    def test_reboot_pending_per_profile(self):
+        for code in ("REALTEK", "HISILICON", "MTK"):
+            pending = self._reboot(code)
+            row = pending["commands"][0]
+            self.assertEqual(row["command"], "reboot", code)
+            self.assertIn("命令来源", pending["preview"])
+            self.app.cancel()
+            wait(lambda: self.app.snapshot()["pending"] is None)
+
+    def test_reboot_hisilicon_uses_factory_mode_command(self):
+        pending = self._reboot("HISILICON")
+        self.assertIn("factory_mode", pending["preview"]["命令来源"])
+
+    def test_reboot_mtk_falls_back_to_generic_reboot(self):
+        pending = self._reboot("MTK")
+        self.assertIn("回退", pending["preview"]["命令来源"])
+        self.assertEqual(pending["commands"][0]["command"], "reboot")
+
+    def test_reboot_without_session_stops_cleanly(self):
+        self.app.session = None
+        pending = self._reboot("REALTEK")
+        self.assertTrue(self.app.approve(pending["hash"]))
+        self.assertIsNone(wait(lambda: self.app.reboot_note, timeout=1.0))
+        self.assertIsNone(self.app.session)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_reboot_reconnects_and_records_result(self):
+        app, fake = self.app, self.fake
+        app.production_result = {"profile": "REALTEK", "verdict": "PASS",
+                                 "passed": 1, "total": 1, "rows": [],
+                                 "at": "2026-12-08T10:00:00", "note": ""}
+        app.credentials = {"user": "root", "password": "pw"}
+        fresh = FakeSession(BASE)
+        app._open_session = lambda user, password: fresh
+        pending = self._reboot("REALTEK")
+        self.assertTrue(app.approve(pending["hash"]))
+        self.assertTrue(wait(lambda: fake.closed), "reboot 后必须主动关闭旧会话")
+        note = wait(lambda: app.reboot_note and "自动重连成功" in app.reboot_note)
+        self.assertIsNotNone(note, app.reboot_note)
+        self.assertIs(app.session, fresh)
+        rows = [r for r in app.production_result["rows"] if r["field"] == "设备重启"]
+        self.assertEqual(len(rows), 1, app.production_result["rows"])
+        self.assertEqual(rows[0]["status"], "RECORD")
+        self.assertEqual(rows[0]["command"], "reboot")
+
+    def test_reboot_without_write_creates_record_only_result(self):
+        app = self.app
+        app.production_result = None
+        app.credentials = {"user": "root", "password": "pw"}
+        app._open_session = lambda user, password: FakeSession(BASE)
+        pending = self._reboot("MTK")
+        self.assertTrue(app.approve(pending["hash"]))
+        result = wait(lambda: app.production_result)
+        self.assertEqual(result["verdict"], "RECORD")
+        self.assertEqual(result["profile"], "MTK")
+        rows = [r for r in result["rows"] if r["field"] == "设备重启"]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "RECORD")
+        wait(lambda: app.reboot_note and "自动重连成功" in app.reboot_note)
+
+    def test_reboot_reconnect_skipped_without_credentials(self):
+        app = self.app
+        app._open_session = lambda user, password: FakeSession(BASE)
+        import workbench_gui_server as srv
+
+        original = srv.load_credentials
+        srv.load_credentials = lambda: {"user": "", "password": ""}
+        try:
+            pending = self._reboot("REALTEK")
+            self.assertTrue(app.approve(pending["hash"]))
+            note = wait(lambda: app.reboot_note and "没有可用凭据" in app.reboot_note)
+            self.assertIsNotNone(note, app.reboot_note)
+            self.assertIsNone(app.session)
+        finally:
+            srv.load_credentials = original
+
+
     def test_terminal_accepts_native_read_command(self):
         mailbox: queue.Queue = queue.Queue()
         self.app.subscribers.append(mailbox)

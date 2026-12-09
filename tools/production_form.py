@@ -258,16 +258,31 @@ def build_plan(profile_code: str, raw: Mapping[str, Any]) -> FormPlan:
     pending_pre: list[str] = []
     for step in profile.writes:
         if step.field is None:
-            # 资料固定前置命令（echo factory.txt / 补 customer_code 节点）：不含
-            # 占位符与换行，绑定到紧随其后的写入步骤；该写入被跳过时一并跳过，
-            # 避免「没写超级账号却仍往 factory.txt 追加行」。它们来自已审核
-            # 资料、不拼任何工单取值，所以不套用「用户输入注入」校验。
-            if (step.phase == "PRE_WRITE" and step.command.strip()
-                    and not _PLACEHOLDER.search(step.command)
+            # 资料固定前置命令（echo factory.txt / 补 customer_code 节点）：绑定到
+            # 紧随其后的写入步骤；该写入被跳过时一并跳过，避免「没写超级账号却仍
+            # 往 factory.txt 追加行」。
+            # 单行 PRE_WRITE 允许携带 ``{占位符}``：模板里的账号口令位必须由现场
+            # 表单填写值渲染，绝不允许占位符原样下发到真机。占位符缺值、或渲染出
+            # shell 元字符时一律跳过并记入 skipped，不把半成品塞进计划。
+            if not (step.phase == "PRE_WRITE" and step.command.strip()
                     and "\n" not in step.command):
-                pending_pre.append(step.command.strip())
-            else:
-                skipped.append("固定前置步骤: 含占位符或多行，未纳入表单计划")
+                skipped.append("固定前置步骤: 多行，未纳入表单计划")
+                continue
+            names = _PLACEHOLDER.findall(step.command)
+            absent = [name for name in names
+                      if name not in ctx or not ctx[name]]
+            if absent:
+                skipped.append(
+                    "固定前置步骤: 占位符 "
+                    + ",".join(absent)
+                    + " 未填写，已跳过"
+                )
+                continue
+            if any(_UNSAFE_ROLLBACK_VALUE.search(ctx[name]) for name in names):
+                skipped.append("固定前置步骤: 渲染值含不安全字符，已跳过")
+                continue
+            text = step.command.format(**ctx) if names else step.command
+            pending_pre.append(text.strip())
             continue
         waiting = pending_pre
         pending_pre = []

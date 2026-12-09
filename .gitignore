@@ -12,6 +12,14 @@ credentials.json
 form-defaults.json
 *.env
 
+# Credential material must never be tracked (see B2 in merge order sheet)
+cred*
+secret*
+token*
+*.key
+*.pem
+lab-credentials*
+
 # Python
 __pycache__/
 *.py[cod]

@@ -17,8 +17,10 @@ sys.path.insert(0, str(_HERE))
 sys.path.insert(0, str(_HERE.parent / "app-src" / "backend"))
 
 from production_form import (  # noqa: E402
-    FormError, build_plan, clean_form, extract_readback, profile_options,
+    FormError, REBOOT_FALLBACK, build_plan, clean_form, extract_readback,
+    profile_options, read_catalog, reboot_command,
 )
+from app.skills.production_test.profiles import get_profile  # noqa: E402
 
 FORM = {
     "sn": "XPONDD91C1E6",
@@ -77,11 +79,180 @@ class FormPlanTests(unittest.TestCase):
         self.assertIn("hi_cfm set sysinfo.gateway_mac 60:D2:DD:91:C1:E6", plan.commands)
         self.assertIn("hi_cfm set default.ssidname XPON-1234", plan.commands)
         self.assertIn("hi_cfm set sysinfo.customer_code C11470-03", plan.commands)
-        self.assertEqual(len(plan.commands), 10)
+        self.assertIn("hi_cfm set sysinfo.manufacturer HWTC", plan.commands)
+        self.assertEqual(len(plan.commands), 11)
         joined = "\n".join(plan.commands)
         for forbidden in ("ssidpwd", "userpwd", "adminuserpwd", "restore"):
             self.assertNotIn(forbidden, joined)
         self.assertIn("hi_cfm test restore", " ".join(plan.commit_hint))
+        # 现场确认的 EPON_MAC 回读命令
+        self.assertEqual([s.read_command for s in plan.steps
+                          if s.field == "EPON_MAC"],
+                         ["hi_cfm get sysinfo.llid0_mac"])
+        # 没填超级账号口令时，只有「写客户代码前」的 5 条固定前置命令
+        self.assertEqual(len(plan.pre_steps), 5)
+        self.assertTrue(all(pos == len(plan.steps) - 1
+                            for pos, _ in plan.pre_steps))
+        self.assertIn("cp -p /usr/local/factory/sysinfo.xml",
+                      " ".join(text for _, text in plan.pre_steps))
+
+    def test_hisilicon_auid_sn_can_differ_from_vendor_derivation(self):
+        """auid.sn 允许与「厂商 ID + MAC」派生值不同。"""
+        plan = build_plan("HISILICON", {
+            **FORM, "auid_sn": "0x58 0x50 0x4F 0x4E 0xDD 0x91 0xAE 0x96"})
+        self.assertIn(
+            "hi_cfm set sysinfo.auid.sn 0x58 0x50 0x4F 0x4E 0xDD 0x91 0xAE 0x96",
+            plan.commands)
+        self.assertNotIn("0x48 0x57 0x54 0x43", " ".join(plan.commands))
+
+    def test_hisilicon_pre_steps_bound_to_their_write_step(self):
+
+        """填了超级账号口令后，两条 echo 绑在 adminusername 写入之前。
+
+
+
+        模板只保留 ``{ADMIN_USER}`` / ``{ADMIN_PASSWORD}`` 占位符，实际值由
+
+        表单填写项渲染：既验证占位符确实存在真实填充链路，也验证模板里不残留
+
+        任何口令明文、渲染结果里不残留任何占位符。
+
+        """
+
+        templates = [step.command for step in get_profile("HISILICON").writes
+
+                     if step.phase == "PRE_WRITE"]
+
+        self.assertIn(
+
+            "echo adminusername={ADMIN_USER} >> /usr/local/factory/factory.txt",
+
+            templates)
+
+        self.assertIn(
+
+            "echo  adminuserpwd={ADMIN_PASSWORD} >> "
+
+            "/usr/local/factory/factory.txt",
+
+            templates)
+
+
+
+        plan = build_plan("HISILICON", {**FORM, **CREDS})
+
+        pre = [text for _, text in plan.pre_steps]
+
+        self.assertEqual(len(pre), 7)
+
+        echo_user = next(text for text in pre if "adminusername=" in text)
+
+        echo_pwd = next(text for text in pre if "adminuserpwd=" in text)
+
+        # 渲染值必须来自表单填写项（真实填充链路），而不是模板里的固定值
+
+        self.assertIn(CREDS["admin_user"], echo_user)
+
+        self.assertIn(CREDS["admin_password"], echo_pwd)
+
+        # 下发前不得残留未解析占位符
+
+        for text in pre:
+
+            self.assertNotIn("{", text)
+
+            self.assertNotIn("}", text)
+
+
+
+        admin = next(i for i, s in enumerate(plan.steps)
+
+                     if s.command.startswith("hi_cfm set default.adminusername"))
+
+        echo_pos = {text: pos for pos, text in plan.pre_steps}[echo_user]
+
+        self.assertEqual(echo_pos, admin)
+
+        customer = len(plan.steps) - 1
+
+        self.assertTrue(all(pos == customer for pos, text in plan.pre_steps
+
+                            if text.startswith("cp -p")))
+
+
+
+    def test_pre_steps_dropped_when_credentials_absent(self):
+
+        """未填超级账号口令：带占位符的前置命令整条跳过，绝不原样下发。"""
+
+        plan = build_plan("HISILICON", FORM)
+
+        pre = [text for _, text in plan.pre_steps]
+
+        self.assertEqual(len(pre), 5)
+
+        joined = " ".join(pre)
+
+        self.assertNotIn("adminusername=", joined)
+
+        self.assertNotIn("adminuserpwd=", joined)
+
+        self.assertNotIn("{ADMIN_USER}", joined)
+
+        self.assertNotIn("{ADMIN_PASSWORD}", joined)
+
+        self.assertTrue(any("未填写" in s for s in plan.skipped))
+
+        # 固定前置命令（备份 / 补节点）不受影响
+
+        self.assertTrue(any(text.startswith("cp -p") for text in pre))
+
+
+
+    def test_read_catalog_lists_profile_reads(self):
+        catalog = read_catalog()
+        self.assertEqual(set(catalog), {"REALTEK", "HISILICON", "MTK"})
+        self.assertIn("hi_cfm get sysinfo.llid0_mac",
+                      [r["command"] for r in catalog["HISILICON"]["reads"]])
+        self.assertTrue(all(r["command"] for r in catalog["REALTEK"]["reads"]))
+        # EPON_MAC 回读是海思 reads 中的独立正式条目：字段归属 EPON_MAC、
+        # 命令固定、已验证，终端操控读取表可直接展示并执行。
+        reads = catalog["HISILICON"]["reads"]
+        epon = [r for r in reads if r["field"] == "EPON_MAC"]
+        self.assertEqual(len(epon), 1)
+        self.assertEqual(epon[0]["command"], "hi_cfm get sysinfo.llid0_mac")
+        self.assertTrue(epon[0]["verified"])
+        self.assertEqual(reads.index(epon[0]), len(reads) - 1)
+        # 条数与《读取指令更新.txt》一致：瑞昱 23、海思 21（20 条资料 + 第 21 条
+        # EPON_MAC 回读）、MTK 19。
+        self.assertEqual(catalog["REALTEK"]["count"], 23)
+        self.assertEqual(catalog["HISILICON"]["count"], 21)
+        self.assertEqual(catalog["MTK"]["count"], 19)
+        # MTK「读取普通用户名」资料为空：留空待补，不得编造命令。
+        self.assertEqual(catalog["MTK"]["pending"], 1)
+        empty = [r for r in catalog["MTK"]["reads"] if not r["command"]]
+        self.assertEqual([r["field"] for r in empty], ["WEB_USER"])
+        # 方案严格隔离：不得互相串入别家命令。
+        marks = {"REALTEK": ("flash get", "cat "),
+                 "HISILICON": ("hi_cfm", "cat "),
+                 "MTK": ("prolinecmd", "grep ", "cat ")}
+        foreign = {"REALTEK": ("hi_cfm", "prolinecmd"),
+                   "HISILICON": ("flash get", "prolinecmd"),
+                   "MTK": ("flash get", "hi_cfm")}
+        for code, info in catalog.items():
+            joined = "\n".join(r["command"] for r in info["reads"])
+            for word in foreign[code]:
+                with self.subTest(profile=code, forbidden=word):
+                    self.assertNotIn(word, joined)
+            self.assertIn(marks[code][0], joined)
+        # 折叠表每条「执行」都走终端只读白名单，不能被门控拒绝。
+        from workbench_console import assert_console_read
+        for code, info in catalog.items():
+            for item in info["reads"]:
+                if not item["command"]:
+                    continue
+                with self.subTest(profile=code, command=item["command"]):
+                    assert_console_read(item["command"])
 
     def test_mtk_plan(self):
         plan = build_plan("MTK", FORM)
@@ -233,6 +404,61 @@ class FormPlanTests(unittest.TestCase):
                          "60:D2:DD:91:C1:E6")
         self.assertEqual(extract_readback("60:d2:dd:91:c1:e6", "raw"),
                          "60:d2:dd:91:c1:e6")
+
+
+class RebootCommandTests(unittest.TestCase):
+    """三套方案的「设备重启」命令都来自资料：有 reboot 取资料，没有则回退通用写法。"""
+
+    def test_all_profiles_yield_reboot(self):
+        for code in ("REALTEK", "HISILICON", "MTK"):
+            with self.subTest(code=code):
+                command, source = reboot_command(get_profile(code))
+                self.assertEqual(command, "reboot")
+                self.assertTrue(source)
+
+    def test_realtek_takes_commit_step(self):
+        command, source = reboot_command(get_profile("REALTEK"))
+        self.assertEqual(command, "reboot")
+        self.assertIn("生效序列", source)
+
+    def test_hisilicon_takes_factory_mode_step(self):
+        command, source = reboot_command(get_profile("HISILICON"))
+        self.assertEqual(command, "reboot")
+        self.assertIn("factory_mode", source)
+
+    def test_mtk_falls_back_to_generic_reboot(self):
+        command, source = reboot_command(get_profile("MTK"))
+        self.assertEqual(command, REBOOT_FALLBACK)
+        self.assertIn("回退", source)
+
+    def test_missing_reboot_falls_back(self):
+        class _Step:
+            command = "prolinecmd restore default"
+            note = ""
+
+        class _Empty:
+            factory_mode = ()
+            pre_write = ()
+            writes = ()
+            commit = (_Step(),)
+
+        command, source = reboot_command(_Empty())
+        self.assertEqual(command, REBOOT_FALLBACK)
+        self.assertIn("回退", source)
+
+    def test_unsafe_step_is_not_used(self):
+        class _Step:
+            command = "reboot; rm -rf /tmp/x"
+            note = ""
+
+        class _Risky:
+            factory_mode = ()
+            pre_write = ()
+            writes = ()
+            commit = (_Step(),)
+
+        command, source = reboot_command(_Risky())
+        self.assertEqual(command, REBOOT_FALLBACK, source)
 
 
 if __name__ == "__main__":

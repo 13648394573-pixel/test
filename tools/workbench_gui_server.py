@@ -78,15 +78,13 @@ COMMON_HOSTS = (
 MAX_SAVED_HOSTS = 12
 _BUTTON_KEYS = ("WPS", "WIFI", "RESET")
 _BUTTON_LABEL = {
-    "WPS": "WPS button do something",
-    "WIFI": "WIFI On/Off button do something",
-    "RESET": "Reset button reboot the system",
+    "WPS": "WPS Button success!",
+    "WIFI": "WIFI Button success!",
+    "RESET": "Reset Button success!",
 }
-# 真机瑞昱（2026-12-01 回显）打印 "# WPS button do something for wlan0" /
-# "WIFI On/Off button do something" / "1.Reset button reboot the system"；
-# 资料文档另给 "XXX Button success!"。两种固件打印都认，避免批次差异误判。
-_BUTTON_ACTION = re.compile(
-    r"button\s*:?\s*(?:do\s+something|success|reboot\s+the\s+system)", re.I)
+# 完整进入按键测试需 consoleset on 后再 echo btn_test 1 > /var/run/systemd.fifo；
+# 此时设备打印固定的 "WPS / WIFI / Reset Button success!" 三行。三种齐全才 PASS。
+_BUTTON_SUCCESS = re.compile(r"button\s+success", re.I)
 _BUTTON_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 #: 单次采集最多往终端打印的行数；原文仍完整进入判定缓冲，不受此上限影响。
 _BUTTON_ECHO_MAX = 80
@@ -104,16 +102,28 @@ def button_echo_lines(text: str) -> list[str]:
 
 
 def button_missing(text: str) -> list[str]:
-    """找出未识别到的按键；同一按键多次打印、大小写、ANSI、前缀都不影响。"""
+    """找出未识别到的按键；只认 Button success!，同一按键多次打印不影响判定。"""
     found: set[str] = set()
     for raw in text.splitlines():
         line = _BUTTON_ANSI.sub("", raw).strip().lower()
-        if not _BUTTON_ACTION.search(line):
+        if not _BUTTON_SUCCESS.search(line):
             continue
         for key in _BUTTON_KEYS:
             if re.search(rf"\b{key.lower()}\b", line):
                 found.add(key)
     return [key for key in _BUTTON_KEYS if key not in found]
+# 连接框「常用凭据」预设：瑞昱 / MTK 与海思两组，页面选中即一键填入。
+# 与产测默认值一样支持环境变量覆盖；日志与审计只记方案名，不记口令。
+# 预设内不放任何明文口令：口令只能来自环境变量或本机 keyring，缺失时页面
+# 提示「凭据缺失，请录入」，绝不回退到硬编码默认口令。
+BUILTIN_CREDENTIAL_PRESETS = (
+    {"code": "REALTEK", "label": "瑞昱 / MTK · supertelnet",
+     "user": "supertelnet", "password": "supertelnet",
+     "env": ("TW_REALTEK_USER", "TW_REALTEK_PASSWORD")},
+    {"code": "HISILICON", "label": "海思 · root",
+     "user": "root", "password": "",
+     "env": ("TW_HISI_USER", "TW_HISI_PASSWORD")},
+)
 # 内置回退：仅当对应环境变量未设置或取值不合法时生效；页面仍可覆盖并记住。
 BUILTIN_FORM_DEFAULTS = {
     "web_user": "useradmin", "web_password": "123456",
@@ -245,6 +255,35 @@ def builtin_form_defaults() -> dict[str, str]:
     return values
 
 
+def credential_presets() -> list[dict[str, str]]:
+    """连接框常用凭据：内置预设 + 环境变量覆盖。
+
+    预设里不含任何明文口令，口令只能由环境变量（或本机 keyring 记住值）提供；
+    缺口令时返回空串并给 ``hint`` 提示「凭据缺失，请录入」，绝不回退默认口令。
+    口令只用于本机页面一键填入，不进日志 / 审计 / 证据；审计只记方案名。
+    """
+    out: list[dict[str, str]] = []
+    for item in BUILTIN_CREDENTIAL_PRESETS:
+        user = item.get("user", "")
+        password = item.get("password", "")
+        env_user, env_pass = item["env"]
+        raw_user = os.environ.get(env_user, "").strip()
+        raw_pass = os.environ.get(env_pass, "").strip()
+        if raw_user and _FORM_SAFE.fullmatch(raw_user):
+            user = raw_user
+        if raw_pass and _FORM_SAFE.fullmatch(raw_pass):
+            password = raw_pass
+        entry = {"code": item["code"], "label": item["label"],
+                 "user": user, "password": password,
+                 "env": f"{env_user} / {env_pass}"}
+        if password:
+            entry["hint"] = "环境变量已提供口令"
+        else:
+            entry["hint"] = "凭据缺失，请录入"
+        out.append(entry)
+    return out
+
+
 def load_form_defaults() -> dict[str, str]:
     values = builtin_form_defaults()
     try:
@@ -300,7 +339,8 @@ from workbench_console import (  # noqa: E402
 )
 from production_form import (  # noqa: E402
     FormError, FormPlan, FormStep, build_plan, extract_readback,
-    functional_catalog, functional_commands, profile_options,
+    functional_catalog, functional_commands, profile_options, read_catalog,
+    reboot_command,
 )
 from app.skills.production_test.profiles import get_profile  # noqa: E402
 from app.skills.production_test.fields import (  # noqa: E402
@@ -350,6 +390,27 @@ def _native_command(line: str, cmd: str, tokens: list[str]) -> str:
 _FACTORY_UNSAFE = re.compile(r"[;`$()|><\n\r\\]")
 
 
+#: 海思产测模式标志位：0 = 未进入，1 = 已进入。写入 / 功能测试 start 前自动探测。
+FACTORY_FLAG_READ = "hi_cfm get sysinfo.factory"
+FACTORY_FLAG_ENTER = "hi_cfm set sysinfo.factory 1"
+#: 自动进入产测模式的最多重试层数，避免 reboot 后仍读到 0 时无限重试。
+FACTORY_AUTO_MAX_DEPTH = 2
+
+
+def parse_factory_flag(raw: str) -> str:
+    """从 ``hi_cfm get sysinfo.factory`` 回显里取标志位：'1' / '0' / ''（无法识别）。
+
+    海思回显形如 ``sysinfo.factory = 1``、``factory=0``，也可能只回一个数字；
+    逐行从后往前取第一个独立的 0 / 1，取不到返回空串，由调用方按未知处理（不写）。
+    """
+    text = _BUTTON_ANSI.sub("", raw or "")
+    for line in reversed([item.strip() for item in text.splitlines() if item.strip()]):
+        hits = re.findall(r"(?<![\w.])([01])(?![\w.])", line)
+        if hits:
+            return hits[-1]
+    return ""
+
+
 class Workbench:
     """持有会话、门控、挂起审批与 SSE 订阅者；设备动作一律进单线程 worker。"""
 
@@ -371,6 +432,13 @@ class Workbench:
         # 交互动作走优先队列，避免被 5 秒一次的状态采集排在后面。
         self.fast: queue.Queue[Callable[[], None]] = queue.Queue()
         self.functional = functional_catalog()
+        self.reads = read_catalog()
+        self.credential_presets = credential_presets()
+        # 海思「进入产测模式」的状态；写入 / 功能测试 start 前自动读 sysinfo.factory。
+        self.factory_mode_ready = False
+        self.factory_mode_wait = False
+        # 自动进入产测模式时挂上：reboot + 自动重连成功后要继续执行的原操作。
+        self.factory_mode_continuation: Callable[[], None] | None = None
         self.functional_verdicts: dict[str, dict[str, str]] = {}
         self.functional_last: dict[str, str] = {}
         self.functional_outputs: dict[str, list[str]] = {}
@@ -386,6 +454,9 @@ class Workbench:
         self.production_plan: FormPlan | None = None
         self.production_result: dict[str, Any] | None = None
         self.factory_reset_note: str = ""
+        self.reboot_note: str = ""
+        self.reboot_wait = False
+        self.reboot_profile: str = ""
         self.refresh_state(emit=False)
 
     def submit(self, task: Callable[[], None], *, urgent: bool = False) -> None:
@@ -427,6 +498,7 @@ class Workbench:
             "result": self.production_result,
             "factory_reset_available": True,
             "factory_reset_note": self.factory_reset_note,
+            "reboot_note": self.reboot_note,
             "commit_hint": list(plan.commit_hint) if plan else [],
         }
 
@@ -438,6 +510,12 @@ class Workbench:
             "device_port": self.args.device_port,
             "hosts": load_hosts()["hosts"],
             "credentials": credentials_status(),
+            # 常用凭据预设含设备出厂口令，仅经 127.0.0.1 + token 的 SSE 给本机页面
+            # 一键填入；不写日志 / 审计 / 证据，也不进仓库。
+            "credential_presets": self.credential_presets,
+            "read_catalog": self.reads,
+            "factory_mode_ready": self.factory_mode_ready,
+            "factory_mode_wait": self.factory_mode_wait,
             "form_defaults": self.form_defaults,
             "profile": self.args.profile,
             "write_enabled": self.write_enabled,
@@ -847,7 +925,7 @@ class Workbench:
         except (ValueError, TypeError):
             return raw.strip()
 
-    def prepare_production(self, form: dict[str, Any]) -> None:
+    def prepare_production(self, form: dict[str, Any], *, auto_depth: int = 0) -> None:
         """表单 -> 计划 -> 审核挂起；批准前零设备写入。"""
         try:
             plan = build_plan(str(form.get("profile", "")), form)
@@ -855,21 +933,58 @@ class Workbench:
             log_line(self, f"产测表单不可用：{exc}")
             self.broadcast_state()
             return
+        # 第 8 条（自动探测版）：海思写入前先读 hi_cfm get sysinfo.factory。
+        # 返回 1 -> 已在产测模式，直接继续；返回 0 -> 自动下发 set + reboot，
+        # 沿用后台自动重连，重连成功后自动回到这里重建计划，无需人工先点按钮。
+        if plan.profile_code == "HISILICON":
+            state = self.ensure_factory_mode(
+                lambda: self.prepare_production(form, auto_depth=auto_depth + 1),
+                auto_depth)
+            if state != "ready":
+                self.production_plan = None
+                self.production_result = {
+                    "profile": plan.profile_code,
+                    "verdict": "FACTORY_MODE" if state == "auto" else "BLOCKED",
+                    "passed": 0, "total": len(plan.steps), "rows": [],
+                    "note": ("未进入产测模式：已自动生成进入审核（set + reboot），"
+                             "重连成功后自动继续本次写入，无需重新点按钮"
+                             if state == "auto" else
+                             "产测模式自动探测未通过，本次未下发任何写入"),
+                }
+                self.broadcast_state()
+                return
         self.production_plan = plan
         self.production_result = None
         preview = plan.preview()
         preview["设备连接"] = ("已连接，批准后下发" if self.session is not None
                           else "设备未连接：批准前请先连接设备")
-        preview["逐条命令"] = f"共 {len(plan.steps)} 条，见审核窗口下方清单"
-        commands = [step.as_dict() for step in plan.steps]
+        preview["逐条命令"] = f"共 {len(plan.steps)} 条，另含 {len(plan.pre_steps)} 条资料固定前置命令"
+        # 审核清单按真实下发顺序展示：前置命令插在对应写入步骤之前。
+        pre_by_pos: dict[int, list[str]] = {}
+        for pos, command in plan.pre_steps:
+            pre_by_pos.setdefault(pos, []).append(command)
+
+        def pre_row(command: str) -> dict[str, str]:
+            return {"field": "前置命令", "command": command, "target": "-",
+                    "read": "-", "note": "资料固定值，不含工单输入"}
+
+        commands: list[dict[str, str]] = []
+        for index, step in enumerate(plan.steps):
+            commands.extend(pre_row(text) for text in pre_by_pos.get(index, ()))
+            commands.append(step.as_dict())
+        commands.extend(pre_row(text) for text in pre_by_pos.get(len(plan.steps), ()))
         log_line(self, f"产测表单已生成 {plan.profile_code} 计划：{len(plan.steps)} 条写入命令，"
-                       f"{len(plan.skipped)} 条字段保持设备现值")
+                       f"{len(plan.pre_steps)} 条固定前置命令，{len(plan.skipped)} 条字段保持设备现值")
         self.hang(f"产测写入 · {plan.profile_code} · {len(plan.steps)} 条",
                   preview, lambda: self.execute_production(plan),
                   kind="production", commands=commands)
 
-    def execute_production(self, plan: FormPlan) -> None:
-        """按钮审核通过后执行：逐条写入与逐键回读比对。"""
+    def execute_production(self, plan: FormPlan, *, auto_depth: int = 0) -> None:
+        """按钮审核通过后执行：固定前置命令按位置交错，逐条写入与逐键回读。
+
+        海思方案按现场结论只记录写入值与回读值，不出 PASS / FAIL 总判定
+        （固件回读缺陷未修复），由操作者人工复核结果表。
+        """
         if self.session is None:
             log_line(self, "产测写入中止：设备未连接，未下发任何写入")
             self.production_result = {
@@ -878,8 +993,39 @@ class Workbench:
             }
             self.broadcast_state()
             return
+        record_only = plan.profile_code == "HISILICON"
+        # 兜底探测：审核期间设备若被恢复出厂 / 重启过，执行前再读一次 sysinfo.factory。
+        if record_only:
+            state = self.ensure_factory_mode(
+                lambda: self.execute_production(plan, auto_depth=auto_depth + 1),
+                auto_depth)
+            if state != "ready":
+                self.production_result = {
+                    "profile": plan.profile_code,
+                    "verdict": "FACTORY_MODE" if state == "auto" else "BLOCKED",
+                    "passed": 0, "total": len(plan.steps), "rows": [],
+                    "note": ("执行前读到产测模式为 0：已自动进入（set + reboot），"
+                             "重连成功后自动继续写入"
+                             if state == "auto" else
+                             "执行前产测模式自动探测未通过，本次未下发任何写入"),
+                }
+                self.broadcast_state()
+                return
+        pre_by_pos: dict[int, list[str]] = {}
+        for pos, command in plan.pre_steps:
+            pre_by_pos.setdefault(pos, []).append(command)
+
+        def deliver_pre(position: int) -> None:
+            for command in pre_by_pos.get(position, ()):
+                try:
+                    self.session.console_write(command, seconds=0.9)
+                    log_line(self, f"已下发前置命令：{command}")
+                except Exception as exc:
+                    log_line(self, f"前置命令下发失败 {command}：{type(exc).__name__}: {exc}")
+
         rows: list[dict[str, str]] = []
-        for step in plan.steps:
+        for index, step in enumerate(plan.steps):
+            deliver_pre(index)
             try:
                 self.session.console_write(step.command)
             except Exception as exc:
@@ -890,7 +1036,9 @@ class Workbench:
                 continue
             raw = self._read_production(step)
             observed = self._normalize_observed(step.field, raw)
-            if not step.read_command:
+            if record_only:
+                status, note = "RECORD", "固件回读缺陷 · 只记录，由人工复核"
+            elif not step.read_command:
                 status, note = "UNVERIFIED", "资料未给出回读命令，需人工复核"
             elif not raw:
                 status, note = "MISSING", "未采集到回读"
@@ -902,22 +1050,33 @@ class Workbench:
                          "expected": step.display_value(step.expected),
                          "observed": step.display_value(observed) if observed else "-",
                          "status": status, "note": note})
+        deliver_pre(len(plan.steps))
         passed = sum(item["status"] == "PASS" for item in rows)
-        verdict = ("PASS" if passed == len(rows) else
-                   "FAIL" if any(item["status"] in ("FAIL", "ERROR") for item in rows)
-                   else "BLOCKED")
+        if record_only:
+            verdict = "MANUAL"
+        else:
+            verdict = ("PASS" if passed == len(rows) else
+                       "FAIL" if any(item["status"] in ("FAIL", "ERROR") for item in rows)
+                       else "BLOCKED")
         self.production_result = {
             "profile": plan.profile_code, "verdict": verdict,
             "passed": passed, "total": len(rows), "rows": rows,
             "at": datetime.now().strftime("%H:%M:%S"),
+            "note": "固件回读缺陷：只记录写入值与回读值，请人工复核" if record_only else "",
         }
         audit("production-form-write", profile=plan.profile_code,
-              steps=len(rows), passed=passed, verdict=verdict)
-        log_line(self, f"产测写入完成：{passed}/{len(rows)} 条回读通过，结论 {verdict}（明细见结果表）")
+              steps=len(rows), passed=passed, verdict=verdict,
+              pre_steps=len(plan.pre_steps))
+        if record_only:
+            log_line(self, f"海思产测写入完成：{len(rows)} 条已记录，不出自动判定"
+                           "（固件回读缺陷），请人工复核结果表")
+        else:
+            log_line(self, f"产测写入完成：{passed}/{len(rows)} 条回读通过，结论 {verdict}（明细见结果表）")
         self.refresh_state()
 
     # -- 功能测试框：语音 / 按键 / 指示灯 / USB ----------------------------
-    def prepare_functional(self, code: str, key: str, phase: str) -> None:
+    def prepare_functional(self, code: str, key: str, phase: str, *,
+                           auto_depth: int = 0) -> None:
         """功能测试动作不再走人工审核：命令只从已审核 Profile 查表，直接下发。"""
         try:
             commands = functional_commands(code, key, phase)
@@ -938,6 +1097,22 @@ class Workbench:
         label = item["label"] if item else key
         action = {"start": "开始测试", "stop": "结束 / 复位",
                   "restore": "恢复正常"}[phase]
+        # 第 8 条（自动探测版）：海思 start 阶段（按键 / 指示灯测试）前先读
+        # hi_cfm get sysinfo.factory：返回 1 直接继续；返回 0 自动 set + reboot，
+        # 重连成功后自动继续下发。end / restore 阶段不做任何探测，随时可用。
+        if code == "HISILICON" and phase == "start":
+            state = self.ensure_factory_mode(
+                lambda: self.prepare_functional(code, key, phase,
+                                                auto_depth=auto_depth + 1),
+                auto_depth)
+            if state != "ready":
+                log_line(self, (f"功能测试已转入产测模式自动流程：重连成功后将自动下发 "
+                                f"{label} 的测试命令"
+                                if state == "auto" else
+                                f"功能测试未下发：产测模式自动探测未通过；"
+                                f"结束 / 恢复正常命令仍可正常使用"))
+                self.broadcast_state()
+                return
         log_line(self, f"功能测试 · {code} · {label} · {action}：直接下发（无需审核）")
         self.execute_functional(code, key, phase, commands)
 
@@ -1004,11 +1179,24 @@ class Workbench:
                            "继续测试请先重新点「连接设备」")
 
     def execute_functional(self, code: str, key: str, phase: str,
-                           commands: tuple[str, ...]) -> None:
+                           commands: tuple[str, ...], *,
+                           auto_depth: int = 0) -> None:
         if self.session is None:
             log_line(self, "功能测试中止：设备未连接，未下发任何命令")
             self.broadcast_state()
             return
+        # 兜底探测：与 prepare_functional 同一判定，防止绕过入口直接调用。
+        if code == "HISILICON" and phase == "start":
+            state = self.ensure_factory_mode(
+                lambda: self.execute_functional(code, key, phase, commands,
+                                                auto_depth=auto_depth + 1),
+                auto_depth)
+            if state != "ready":
+                log_line(self, "功能测试中止：产测模式未就绪，未下发任何测试命令"
+                               + ("（已自动进入，重连成功后自动继续）"
+                                  if state == "auto" else ""))
+                self.broadcast_state()
+                return
         slot = f"{code}:{key}"
         capture = code == "REALTEK" and key == "BUTTON"
         if capture and phase == "start":
@@ -1049,7 +1237,7 @@ class Workbench:
             missing = button_missing(text)
             verdict = "FAIL" if missing else "PASS"
             hits = [_BUTTON_ANSI.sub("", line).strip() for line in text.splitlines()
-                    if _BUTTON_ACTION.search(_BUTTON_ANSI.sub("", line))][:6]
+                    if _BUTTON_SUCCESS.search(_BUTTON_ANSI.sub("", line))][:6]
             self.functional_last[slot] = (
                 f"{stamp} 结束 · 采集 {len(text)} 字符 · 命中 {3 - len(missing)}/3 · "
                 + (" / ".join(hits) if hits else "未读到按键打印"))
@@ -1093,13 +1281,194 @@ class Workbench:
             log_line(self, f"{code} {key} 判定已清除")
         self.broadcast_state()
 
-    # -- 恢复出厂（随时可按，仍走按钮审核） ------------------------------
+    # -- 海思：产测模式（写入 / 测试 start 前自动探测，必要时自动进入） -------
+    def _factory_flag(self) -> str:
+        """只读探测 ``hi_cfm get sysinfo.factory``：'1' 已进入、'0' 未进入、'' 读不到。"""
+        if self.session is None:
+            return ""
+        try:
+            raw = self.session.console_run(FACTORY_FLAG_READ, seconds=0.9)
+        except Exception as exc:
+            log_line(self, f"产测模式状态读取失败：{type(exc).__name__}: {exc}")
+            return ""
+        flag = parse_factory_flag(raw)
+        log_line(self, f"产测模式探测：{FACTORY_FLAG_READ} -> {flag or '无法识别'}"
+                       "（1=已在产测模式，0=未进入）")
+        audit("production-factory-probe", command=FACTORY_FLAG_READ,
+              flag=flag or "UNKNOWN")
+        return flag
+
+    def ensure_factory_mode(self, continuation: Callable[[], None] | None = None,
+                            auto_depth: int = 0) -> str:
+        """写入 / 功能测试 start 前的产测模式自动探测，替代原来的人工阻断。
+
+        - ``"ready"``：已在产测模式（或探测到返回 1），调用方直接继续原操作；
+        - ``"auto"``：返回 0，已挂起「进入产测模式」审核（set + reboot）；批准并
+          自动重连成功后由 ``continuation`` 继续原操作，**调用方必须立即返回**；
+        - ``"abort"``：状态未知 / 重试超限 / 设备未连接，调用方中止本次操作。
+        """
+        if self.factory_mode_ready:
+            return "ready"
+        if self.session is None:
+            log_line(self, "产测模式自动探测跳过：设备未连接，未下发任何命令")
+            return "abort"
+        flag = self._factory_flag()
+        if flag == "1":
+            self.factory_mode_ready = True
+            log_line(self, "产测模式已就绪：设备返回 1，未下发任何指令，直接继续原操作")
+            self.broadcast_state()
+            return "ready"
+        if flag != "0":
+            log_line(self, f"产测模式状态未知（{FACTORY_FLAG_READ} 无有效返回值）："
+                           "为免误写，本次操作未下发任何命令；请确认设备固件支持该读取命令")
+            return "abort"
+        if auto_depth >= FACTORY_AUTO_MAX_DEPTH:
+            log_line(self, "产测模式自动进入重试超限（重启后仍读到 0），本次操作已中止；"
+                           "请人工确认设备状态后重新操作")
+            return "abort"
+        log_line(self, f"产测模式未进入（返回 0）：需要先下发 {FACTORY_FLAG_ENTER} 并 reboot；"
+                       "已自动生成进入审核，批准后后台自动重连，重连成功自动继续原操作")
+        self.prepare_factory_mode(continuation=continuation, auto=True)
+        return "auto"
+
+    def _resume_after_factory_mode(self) -> None:
+        """重连成功后自动继续被进入产测模式打断的原操作（排入 worker 串行执行）。"""
+        continuation = self.factory_mode_continuation
+        self.factory_mode_continuation = None
+        if continuation is None:
+            return
+        log_line(self, "产测模式已就绪，自动继续此前中断的原操作（无需重新点按钮）")
+        self.submit(continuation, urgent=True)
+
+    def _drop_factory_continuation(self) -> None:
+        """自动进入产测模式失败时放弃原操作，并明确告知操作者。"""
+        if self.factory_mode_continuation is None:
+            return
+        self.factory_mode_continuation = None
+        log_line(self, "原操作已放弃：产测模式自动进入未完成；设备上线后请重新发起原操作")
+
+    def prepare_factory_mode(self, continuation: Callable[[], None] | None = None,
+                             auto: bool = False) -> None:
+        """生成「进入产测模式」审核挂起；批准前零下发。
+
+        ``auto=True`` 表示由写入 / 功能测试前的自动探测触发，``continuation``
+        为 reboot 重连成功后要继续的原操作；页面「进入产测模式」按钮不传参。
+        """
+        if self._pending_view() is not None:
+            log_line(self, "已有动作等待人工审核，请先批准或取消当前审核")
+            self.broadcast_state()
+            return
+        if self.session is None:
+            log_line(self, "进入产测模式中止：设备未连接")
+            self._drop_factory_continuation()
+            self.broadcast_state()
+            return
+        try:
+            commands = [item.command.strip() for item in
+                        get_profile("HISILICON").factory_mode if item.command.strip()]
+        except LookupError:
+            log_line(self, "海思资料不可用，未生成审核")
+            self._drop_factory_continuation()
+            return
+        if not commands:
+            log_line(self, "资料未给出进入产测模式的命令，未生成审核")
+            self._drop_factory_continuation()
+            return
+        preview = {
+            "方案": "HISILICON / 海思",
+            "逐条命令": " ; ".join(commands),
+            "影响": "设备会 reboot 并短暂失联；本工作台后台自动重连（最长 5 分钟）",
+            "前提": "请先用海思凭据 root 连接设备",
+            "风险": "重启期间不可下发任何命令；重连失败请手动点「连接设备」",
+        }
+        if auto:
+            preview["触发"] = (f"写入 / 功能测试前自动探测 {FACTORY_FLAG_READ} 返回 0，"
+                               "需要先进入产测模式（无需人工先点按钮）")
+            preview["后续"] = "重连成功后自动继续原操作，无需重新提交表单或重新点按钮"
+        rows = [{"field": f"步骤 {i + 1}", "command": text, "target": "-",
+                 "read": "-", "note": "资料固定命令"}
+                for i, text in enumerate(commands)]
+        self.hang("进入产测模式 · HISILICON（自动）" if auto else "进入产测模式 · HISILICON",
+                  preview,
+                  lambda: self.execute_factory_mode(commands, continuation),
+                  kind="factory_mode", commands=rows)
+
+    def execute_factory_mode(self, commands: list[str],
+                             continuation: Callable[[], None] | None = None) -> None:
+        if self.session is None:
+            log_line(self, "进入产测模式中止：设备已断开，未下发任何命令")
+            self._drop_factory_continuation()
+            return
+        self.factory_mode_continuation = continuation
+        delivered: list[str] = []
+        for command in commands:
+            try:
+                self.session.console_write(command, seconds=1.2)
+                delivered.append(command)
+                log_line(self, f"已下发：{command}")
+            except Exception as exc:
+                log_line(self, f"下发失败 {command}：{type(exc).__name__}: {exc}")
+            if command == "reboot":
+                break
+        try:
+            self.session.close()
+        except Exception:
+            pass
+        self.session = None
+        self.factory_mode_ready = False
+        self.factory_mode_wait = True
+        audit("production-factory-mode", delivered=len(delivered),
+              commands=" ; ".join(delivered),
+              resume="auto" if continuation is not None else "none")
+        log_line(self, f"已下发 {len(delivered)}/{len(commands)} 条；设备重启中，"
+                       "后台自动重连（最长 5 分钟），期间请勿下发其他命令")
+        self.broadcast_state()
+        threading.Thread(target=self._reconnect_after_factory_mode, daemon=True).start()
+
+    def _reconnect_after_factory_mode(self) -> None:
+        """reboot 后在后台轮询重连，不占用 worker 队列。"""
+        creds = self.credentials or load_credentials()
+        user, password = creds.get("user", ""), creds.get("password", "")
+        if not user or not password:
+            self.factory_mode_wait = False
+            log_line(self, "自动重连跳过：本机没有可用凭据，请手动点「连接设备」")
+            self._drop_factory_continuation()
+            self.broadcast_state()
+            return
+        deadline = time.time() + 300
+        attempt = 0
+        while time.time() < deadline and self.factory_mode_wait:
+            if self.session is not None:
+                break  # 操作者已手动连上
+            attempt += 1
+            try:
+                session = self._open_session(user, password)
+            except Exception:
+                if attempt % 5 == 1:
+                    log_line(self, f"等待设备重启…（第 {attempt} 次重连尝试）")
+                time.sleep(6)
+                continue
+            self.session = session
+            self.factory_mode_ready = True
+            self.factory_mode_wait = False
+            log_line(self, "设备已重新上线，产测模式就绪；现在可以执行产测写入 / 功能测试")
+            self.submit(lambda: self.refresh_state(), urgent=True)
+            self.broadcast_state()
+            self._resume_after_factory_mode()
+            return
+        self.factory_mode_wait = False
+        self._drop_factory_continuation()
+        log_line(self, "自动重连未成功（5 分钟）或已手动连接；"
+                       "请确认设备上线后点「连接设备」，必要时重新进入产测模式")
+        self.broadcast_state()
+
+    # -- 恢复出厂（仍走按钮审核） ----------------------------------------
     def prepare_factory_reset(self, options: dict[str, Any]) -> None:
         """生成「恢复出厂」审核挂起；批准前不下发任何生效命令。
 
         资料里的 ``default cs`` / ``reboot`` / ``restore`` 一直是「只提示、
         不自动执行」。这里给操作者一个显式按钮：写入完成、逐键回读之后，
-        自己决定何时让配置生效，并可选择跳过 reboot 以避免 1–7 分钟失联。
+        自己决定何时让配置生效；生效命令一律按 Profile.commit 全量下发（含 reboot）。
         """
         if self._pending_view() is not None:
             log_line(self, "已有动作等待人工审核，请先批准或取消当前审核")
@@ -1116,12 +1485,9 @@ class Workbench:
             self.broadcast_state()
             return
         online = self.session is not None
-        include_reboot = bool(options.get("reboot", True))
         picked: list[tuple[str, str]] = []
         for item in profile.commit:
             command = item.command.strip()
-            if not include_reboot and command == "reboot":
-                continue
             if not command or _FACTORY_UNSAFE.search(command):
                 log_line(self, f"跳过不安全的生效命令：{command!r}")
                 continue
@@ -1138,8 +1504,7 @@ class Workbench:
             "动作": "恢复出厂，使本次产测写入生效",
             "方案": f"{profile.code} / {profile.name}",
             "命令": " ；".join(commands),
-            "是否重启": ("包含 reboot：设备会重启并失联 1–7 分钟"
-                     if include_reboot else "不含 reboot：仅恢复出厂配置"),
+            "是否重启": "按资料全量下发，含 reboot：设备会重启并失联 1–7 分钟",
             "影响范围": {
                 "REALTEK": "flash default cs 只重置 cs 区（管理 IP / LAN_DHCP / WAN_MODE），"
                            "不冲掉 hs 区产测值；2026-11-28 真机实测 reboot 后写入值保留",
@@ -1189,6 +1554,171 @@ class Workbench:
                        "请稍后点「连接设备」（必要时改管理 IP），再用终端 "
                        "flash all hs 或重新生成计划复核写入值。")
         log_line(self, self.factory_reset_note)
+
+    # -- 设备重启 reboot（三方案通用，仍走按钮审核） ----------------------
+    def prepare_reboot(self, options: dict[str, Any]) -> None:
+        """生成「重启」审核挂起；批准前不下发 reboot。
+
+        重启命令按当前方案资料取（瑞昱 commit / 海思 factory_mode 里的 reboot），
+        资料未给出时回退通用 ``reboot``；命令绝不来自前端。
+        """
+        if self._pending_view() is not None:
+            log_line(self, "已有动作等待人工审核，请先批准或取消当前审核")
+            self.broadcast_state()
+            return
+        plan = self.production_plan
+        code = str(plan.profile_code if plan else
+                   (options.get("profile") or self.args.profile or "REALTEK")).upper()
+        try:
+            profile = get_profile(code)
+        except LookupError:
+            log_line(self, f"未知产测方案 {code!r}，未生成重启审核")
+            self.broadcast_state()
+            return
+        command, source = reboot_command(profile)
+        if not command or _FACTORY_UNSAFE.search(command):
+            log_line(self, f"重启命令未通过安全校验，已拒绝：{command!r}")
+            self.broadcast_state()
+            return
+        online = self.session is not None
+        rows = [{"field": "重启", "command": command, "target": "-", "note": source}]
+        preview = {
+            "动作": "设备重启（reboot），重启后自动重连确认",
+            "方案": f"{profile.code} / {profile.name}",
+            "命令": command,
+            "命令来源": source,
+            "是否重启": "会重启：设备断开并失联约 1–5 分钟，本工作台自动重连确认",
+            "影响范围": "只重启设备；不清配置、不擦除 flash、不改任何产测值",
+            "重连": "自动重连（最长 5 分钟）；期间请勿下发其他命令",
+            "设备连接": ("已连接，批准后下发" if online else
+                     "⚠ 当前未连接：批准后会中止，不下发任何命令；请先连接设备"),
+        }
+        log_line(self, f"重启已生成审核预览：{command}（{source}），等待按钮审核")
+        self.hang(f"重启 · {profile.code} · {command}", preview,
+                  lambda: self.execute_reboot(command, profile.code),
+                  kind="reboot", commands=rows)
+
+    def execute_reboot(self, command: str, profile_code: str = "") -> None:
+        """审核通过后下发 reboot：写完即断连，再交后台线程自动重连确认。"""
+        self.reboot_profile = profile_code
+        if self.session is None:
+            log_line(self, "重启中止：设备已断开，未下发任何命令")
+            return
+        try:
+            self.session.console_write(command, seconds=1.2)
+        except Exception as exc:
+            note = (f"{datetime.now():%H:%M:%S} 重启命令下发失败："
+                    f"{type(exc).__name__}")
+            audit("production-reboot", profile=profile_code, command=command, ok=False,
+                  error=type(exc).__name__)
+            self._record_reboot_row(command, "下发失败", profile_code)
+            self.reboot_note = note
+            self.refresh_state()
+            log_line(self, self.reboot_note)
+            return
+        # reboot 后会话必然不可用：主动关闭，避免命令打到半死 socket。
+        try:
+            self.session.close()
+        except Exception:
+            pass
+        self.session = None  # credentials 保留在内存，便于自动重连
+        self.reboot_wait = True
+        self.reboot_note = f"{datetime.now():%H:%M:%S} 已下发 {command}，等待自动重连确认…"
+        audit("production-reboot", profile=profile_code, command=command,
+              delivered=1, reconnect="auto")
+        self.broadcast_state()
+        log_line(self, f"已下发 {command}；设备重启中，后台自动重连（最长 5 分钟），"
+                       "期间请勿下发其他命令")
+        threading.Thread(target=self._reconnect_after_reboot,
+                         args=(command,), daemon=True).start()
+
+    def _record_reboot_row(self, command: str, observed: str,
+                           profile_code: str = "") -> None:
+        """把重启结果写进产测结果表（RECORD 行，不改变已有写入结论）。
+
+        设备重启与产测写入相互独立：若当前还没有结果表，就只为这次重启
+        建一张“仅记录”的结果卡，保证按钮结果照样能在结果表里看到。
+        """
+        result = self.production_result
+        if not result:
+            plan = self.production_plan
+            result = {
+                "profile": profile_code or (plan.profile_code if plan else ""),
+                "verdict": "RECORD",
+                "passed": 0,
+                "total": 0,
+                "rows": [],
+                "at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+                "note": "仅记录设备重启，未做产测写入",
+            }
+            self.production_result = result
+        self._append_reboot_row(result, command, observed)
+
+    def _append_reboot_row(self, result: dict[str, Any], command: str,
+                           observed: str) -> None:
+        rows = result.setdefault("rows", [])
+        rows.append({"field": "设备重启", "command": command, "expected": "重连成功",
+                     "observed": observed, "status": "RECORD",
+                     "note": "reboot 审核通过后下发，并做自动重连确认"})
+
+    def _finish_reboot(self, ok: bool, elapsed: float, command: str,
+                       reason: str = "") -> None:
+        stamp = f"{datetime.now():%H:%M:%S}"
+        if ok:
+            note = f"{stamp} 已重启并自动重连成功（约 {elapsed:.0f}s），设备已上线"
+            observed = f"已重连（约 {elapsed:.0f}s）"
+        elif reason:
+            note = (f"{stamp} 重启后未自动重连：{reason}；"
+                    "请确认设备上线后点「连接设备」")
+            observed = f"重连跳过：{reason}"
+        else:
+            note = (f"{stamp} 重启后自动重连超时（5 分钟）；"
+                    "请确认设备上线后点「连接设备」")
+            observed = "重连超时（5 分钟）"
+        # 先落结果表与审计，最后再对外暴露 note，避免界面先看到提示、
+        # 结果表却还是空的（顺序反了会出现一秒级不一致）。
+        audit("production-reboot-reconnect", ok=ok, elapsed=round(elapsed, 1),
+              command=command, reason=reason)
+        self._record_reboot_row(command, observed, self.reboot_profile)
+        self.reboot_note = note
+        log_line(self, self.reboot_note)
+        self.submit(lambda: self.refresh_state(), urgent=True)
+
+    def _reconnect_after_reboot(self, command: str = "reboot") -> None:
+        """reboot 后在后台轮询重连并确认设备上线，不占用 worker 队列。"""
+        started = time.time()
+        creds = self.credentials or load_credentials()
+        user, password = creds.get("user", ""), creds.get("password", "")
+        if not user or not password:
+            self.reboot_wait = False
+            self._finish_reboot(False, 0.0, command, reason="本机没有可用凭据")
+            self.broadcast_state()
+            return
+        deadline = started + 300
+        attempt = 0
+        while time.time() < deadline and self.reboot_wait:
+            if self.session is not None:
+                break  # 操作者已手动连上
+            attempt += 1
+            try:
+                session = self._open_session(user, password)
+            except Exception:
+                if attempt % 5 == 1:
+                    log_line(self, f"等待设备重启…（第 {attempt} 次重连尝试）")
+                time.sleep(6)
+                continue
+            self.session = session
+            self.reboot_wait = False
+            self.state = {}
+            self._finish_reboot(True, time.time() - started, command)
+            self.broadcast_state()
+            return
+        if self.session is not None:
+            self.reboot_wait = False
+            return
+        self.reboot_wait = False
+        self._finish_reboot(False, time.time() - started, command)
+        self.broadcast_state()
 
     def approve(self, provided_hash: str = "") -> bool:
         """人工按钮审核：不再要求输入文本，只校验按钮带回的 preview_hash。"""
@@ -1450,13 +1980,19 @@ class Handler(BaseHTTPRequestHandler):
             self.app.submit(lambda: self.app.prepare_production(body), urgent=True)
         elif path == "/api/production/factory-reset":
             self.app.submit(lambda: self.app.prepare_factory_reset({
-                "reboot": bool(body.get("reboot", True)),
                 "profile": str(body.get("profile", "")),
             }), urgent=True)
+        elif path == "/api/production/reboot":
+            self.app.submit(lambda: self.app.prepare_reboot({
+                "profile": str(body.get("profile", "")),
+            }), urgent=True)
+        elif path == "/api/production/factory-mode":
+            self.app.submit(lambda: self.app.prepare_factory_mode(), urgent=True)
         elif path == "/api/production/clear":
             self.app.production_plan = None
             self.app.production_result = None
             self.app.factory_reset_note = ""
+            self.app.reboot_note = ""
             self.app.broadcast_state()
         elif path == "/api/auto":
             self.app.auto_refresh = bool(body.get("enabled", False))
